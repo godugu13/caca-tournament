@@ -1,4 +1,4 @@
-import { Component, OnInit } from '@angular/core';
+import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { NgFor, NgIf } from '@angular/common';
@@ -240,7 +240,7 @@ export class TournamentsComponent implements OnInit {
   editMode = false;
   model: Tournament=this.emptyModel();
 
-  constructor(private api:ApiService, private admin: AdminAccessService, private route: ActivatedRoute){}
+  constructor(private api:ApiService, private admin: AdminAccessService, private route: ActivatedRoute, private cdr: ChangeDetectorRef){}
   isSuperAdmin(){ return this.admin.isSuperAdmin(); }
   toggleDashboardVisibility(t:Tournament){
     if(!t.id) return;
@@ -256,6 +256,7 @@ export class TournamentsComponent implements OnInit {
       next: x => {
         this.tournaments = x || [];
         this.openRequestedTournamentForEdit();
+        this.cdr.detectChanges();
       },
       error: err => {
         this.tournaments = [];

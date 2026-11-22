@@ -77,7 +77,7 @@ import { Tournament, DashboardTournament, PublicRegistration } from '../../model
               <span class="team-number">{{i+1}}</span>
               <span class="team-names">
                 <b><span class="team-dot">•</span>{{team.player1}}</b>
-                <b><span class="team-dot">•</span>{{team.player2}}</b>
+                <b *ngIf="isDoublesTournament(item.tournament)"><span class="team-dot">•</span>{{team.player2}}</b>
               </span>
             </div>
           </div>
@@ -153,8 +153,8 @@ export class DashboardComponent implements OnInit {
   private loadEditableTournaments(): void {
     if (!this.admin.isAdmin()) return;
     this.api.tournamentsByPin(this.admin.currentPin()).subscribe({
-      next: tournaments => this.editableTournamentIds = new Set((tournaments || []).map(t => t.id || '').filter(Boolean)),
-      error: () => this.editableTournamentIds = new Set<string>()
+      next: tournaments => { this.editableTournamentIds = new Set((tournaments || []).map(t => t.id || '').filter(Boolean)); this.cdr.detectChanges(); },
+      error: () => { this.editableTournamentIds = new Set<string>(); this.cdr.detectChanges(); }
     });
   }
 

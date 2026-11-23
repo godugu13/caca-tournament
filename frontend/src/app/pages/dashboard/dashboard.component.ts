@@ -53,7 +53,7 @@ import { Tournament, DashboardTournament, PublicRegistration } from '../../model
            class="tournament-main-link">
           <div>
             <b>{{item.tournament.name}}</b>
-            <span>{{displayFormat(item.tournament)}} • {{item.tournament.tournamentDate ? (item.tournament.tournamentDate | date:'mediumDate') : 'Date TBD'}}</span>
+            <span>{{item.tournament.tournamentDate ? (item.tournament.tournamentDate | date:'mediumDate') : 'Date TBD'}}</span>
           </div>
           <em>Register →</em>
         </a>
@@ -110,7 +110,7 @@ import { Tournament, DashboardTournament, PublicRegistration } from '../../model
     <article class="completed-result-card" *ngFor="let item of completedTournaments">
       <div>
         <b>{{item.tournament.name}}</b>
-        <span>{{displayFormat(item.tournament)}} • {{item.tournament.tournamentDate ? (item.tournament.tournamentDate | date:'mediumDate') : 'Date not set'}}</span>
+        <span>{{item.tournament.tournamentDate ? (item.tournament.tournamentDate | date:'mediumDate') : 'Date not set'}}</span>
       </div>
       <div class="champion-dashboard-badge" *ngIf="item.championName">🏆 {{item.championName}}</div>
       <div class="dashboard-row-actions">

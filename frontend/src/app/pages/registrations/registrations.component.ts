@@ -22,7 +22,7 @@ import { Tournament, Registration } from '../../models/models';
     <p><b>{{registeredDisplayName}}</b>, we received your registration request for <b>{{selectedTournament?.name}}</b>.</p>
     <p class="practice-message">Practice well and see you on tournament day!</p>
     <p class="muted"><b>Note:</b> Your name may take a few minutes to appear in the Registered Players list while the registration is processed and verified by the admin.</p>
-    <p class="muted">{{selectedTournament?.tournamentDate}} • {{model.format}}</p>
+    <p class="muted">{{selectedTournament?.tournamentDate}}</p>
     <button type="button" class="secondary" (click)="registerAnother()">Register Another Player</button>
   </div>
 
@@ -73,12 +73,6 @@ import { Tournament, Registration } from '../../models/models';
         </div>
       </div>
 
-      <div class="compact-row" *ngIf="selectedTournament">
-        <label class="row-label">Format</label>
-        <div class="row-value">
-          <input class="compact-readonly-input" [value]="model.format" disabled>
-        </div>
-      </div>
 
       <div class="compact-row">
         <label class="row-label">Email</label>

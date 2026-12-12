@@ -24,7 +24,7 @@ export class AdminLoginComponent {
   constructor(private admin: AdminAccessService, private router: Router, private route: ActivatedRoute) {}
   login() {
     if (this.admin.login(this.pin)) {
-      this.router.navigateByUrl(this.route.snapshot.queryParamMap.get('returnUrl') || '/gameday');
+      this.router.navigateByUrl(this.admin.isTeamTestAdmin() ? '/team-event' : (this.route.snapshot.queryParamMap.get('returnUrl') || '/gameday'));
     } else {
       this.message = 'Enter a valid 4-digit Admin PIN';
     }

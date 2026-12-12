@@ -1,0 +1,2 @@
+# 30.5Tc — Team Event test navigation
+PIN 1974 has public navigation plus Team Event and logout. Other guarded admin routes redirect to Team Event. Public page admin controls use the existing service and are disabled for this PIN. Team Event backend permissions are unchanged: source tournament must have matching PIN. This is frontend access separation, not a new server-side security role; legacy APIs are unchanged. Use only dummy source tournaments with PIN 1974. No database changes.

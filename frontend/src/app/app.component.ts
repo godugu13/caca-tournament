@@ -30,19 +30,19 @@ import { ApiService } from './services/api.service';
         <ng-container *ngIf="isAdmin()">
           <a routerLink="/tournaments">Add Tournament</a>
           <a routerLink="/gameday">Game Day</a>
-          <a routerLink="/team-event">Team Event</a>
           <a routerLink="/scores">Scores</a>
           <a routerLink="/audit-history">Audit History</a>
-          <button type="button" class="nav-btn" (click)="logout()">Admin Logout</button>
         </ng-container>
-        <a *ngIf="!isAdmin()" routerLink="/admin-login">Admin Login</a>
+        <a *ngIf="admin.canAccessTeamEvent()" routerLink="/team-event">Team Event</a>
+        <button *ngIf="admin.isLoggedIn()" type="button" class="nav-btn" (click)="logout()">Admin Logout</button>
+        <a *ngIf="!admin.isLoggedIn()" routerLink="/admin-login">Admin Login</a>
       </nav>
     </header>
     <main><router-outlet /></main><footer class="app-footer">© CACA 3.0 owners. All rights reserved.</footer>`
 })
 export class AppComponent {
   showTournamentLive = false;
-  constructor(private admin: AdminAccessService, private api: ApiService) {
+  constructor(public admin: AdminAccessService, private api: ApiService) {
     this.clearLegacyAdminLocalStorage();
     this.startKeepAlive();
     this.loadTournamentLiveVisibility();

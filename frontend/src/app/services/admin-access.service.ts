@@ -10,7 +10,19 @@ export class AdminAccessService {
   constructor(private router: Router) {}
 
   isAdmin(): boolean {
+    return this.isLoggedIn() && !this.isTeamTestAdmin();
+  }
+
+  isLoggedIn(): boolean {
     return sessionStorage.getItem(this.storageKey) === 'true';
+  }
+
+  isTeamTestAdmin(): boolean {
+    return this.isLoggedIn() && this.currentPin() === '1974';
+  }
+
+  canAccessTeamEvent(): boolean {
+    return this.isAdmin() || this.isTeamTestAdmin();
   }
 
   isSuperAdmin(): boolean {

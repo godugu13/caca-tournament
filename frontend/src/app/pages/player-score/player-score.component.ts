@@ -2,10 +2,14 @@
 import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NgFor, NgIf } from '@angular/common';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { ApiService } from '../../services/api.service';
-import { Match, Tournament } from '../../models/models';
+import { Match } from '../../models/models';
 
+import { HttpClient } from '@angular/common/http';
+import { AppConfigService } from '../../services/app-config.service';
+import { forkJoin } from 'rxjs';
+interface ActiveEvent {id:string;name:string;formats:string[];team?:boolean;}
 @Component({
   selector: 'app-player-score',
   standalone: true,
@@ -16,31 +20,13 @@ import { Match, Tournament } from '../../models/models';
     <h2>Player Score Entry</h2>
     <p class="muted">Enter your registered phone number to open your latest unfinished score card.</p>
 
-    <div class="readonly-context" *ngIf="hasUrlContext()">
-      <b>{{selectedTournamentName()}}</b>
-      <span>{{format}}</span>
-    </div>
-
-    <ng-container *ngIf="!hasUrlContext()">
-      <label>Tournament</label>
-      <select [(ngModel)]="tournamentId">
-        <option value="">Select Tournament</option>
-        <option *ngFor="let t of tournaments" [value]="t.id">{{t.name}}</option>
-      </select>
-
-      <label>Format</label>
-      <select [(ngModel)]="format">
-        <option>Singles</option>
-        <option>Doubles</option>
-        <option>Mixed Doubles</option>
-        <option>Team Event</option>
-      </select>
-    </ng-container>
-
+    <div *ngIf="tournaments.length===1" class="readonly-context"><b>{{selectedTournamentName()}}</b></div>
+    <ng-container *ngIf="tournaments.length>1"><label>Tournament</label><select [(ngModel)]="tournamentId"><option value="">Select Tournament</option><option *ngFor="let t of tournaments" [value]="t.id">{{t.name}}</option></select></ng-container>
+    <p *ngIf="!tournaments.length">{{catalogLoading?'Loading active tournaments…':'No active scoring tournaments.'}}</p>
     <label>Registered Phone Number</label>
     <input type="tel" inputmode="tel" [(ngModel)]="phone" placeholder="Example: 5715358983 or +1 571-535-8983">
 
-    <button type="button" class="primary full-width compact-main" [disabled]="lookupLoading" (click)="lookup()">{{lookupLoading ? 'Opening Score Card...' : 'Open My Score Card'}}</button>
+    <button type="button" class="primary full-width compact-main" [disabled]="lookupLoading || catalogLoading || !tournamentId" (click)="lookup()">{{lookupLoading ? 'Opening Score Card...' : 'Open My Score Card'}}</button>
     <p class="warning" *ngIf="message">{{message}}</p>
   </div>
 
@@ -48,7 +34,7 @@ import { Match, Tournament } from '../../models/models';
     <div class="score-card-header modern">
       <div>
         <h2>Venue #{{match.boardNumber || responseVenue}}</h2>
-        <p>{{selectedTournamentName()}} • {{format}}</p>
+        <p>{{selectedTournamentName()}}</p>
       </div>
       <span class="round-pill">{{roundLabelFor(match)}}</span>
     </div>
@@ -117,7 +103,8 @@ import { Match, Tournament } from '../../models/models';
 `
 })
 export class PlayerScoreComponent implements OnInit {
-  tournaments: Tournament[] = [];
+  tournaments: ActiveEvent[] = [];
+  catalogLoading=true;
   tournamentId = '';
   format = 'Singles';
   phone = '';
@@ -136,26 +123,13 @@ export class PlayerScoreComponent implements OnInit {
   longitude?: number;
   locationPermissionMessage = '';
 
-  constructor(private api: ApiService, private route: ActivatedRoute, private cdr: ChangeDetectorRef) {}
+  constructor(private api: ApiService, private route: ActivatedRoute, private cdr: ChangeDetectorRef, private http: HttpClient, private config: AppConfigService, private router: Router) {}
 
   ngOnInit() {
-    this.route.queryParamMap.subscribe(params => {
-      this.tournamentId = params.get('tournamentId') || localStorage.getItem('activeTournamentId') || '';
-      this.format = params.get('format') || localStorage.getItem('activeFormat') || 'Singles';
-    });
-    this.api.tournaments().subscribe(t => { this.tournaments = t || []; this.cdr.markForCheck(); });
+    const base=this.config.apiBaseUrl();
+    forkJoin({regular:this.http.get<ActiveEvent[]>(base+'/player-score/active-tournaments'),team:this.http.get<{id:string;name:string}[]>(base+'/team-events/active-scoring')}).subscribe({next:({regular,team})=>{this.tournaments=[...regular,...team.map(t=>({...t,id:'team:'+t.id,formats:[],team:true}))];const preferred=this.route.snapshot.queryParamMap.get('tournamentId');this.tournamentId=this.tournaments.length===1?this.tournaments[0].id:this.tournaments.find(t=>t.id===preferred)?.id||'';this.catalogLoading=false;this.cdr.detectChanges();},error:()=>{this.catalogLoading=false;this.message='Unable to load active tournaments. Refresh to retry.';this.cdr.detectChanges();}});
   }
-
-
-
-  hasUrlContext(): boolean {
-    return !!this.route.snapshot.queryParamMap.get('tournamentId') && !!this.route.snapshot.queryParamMap.get('format');
-  }
-
-
-  selectedTournamentName(): string {
-    return this.tournaments.find(t => t.id === this.tournamentId)?.name || 'Tournament';
-  }
+  selectedTournamentName(): string {return this.tournaments.find(t=>t.id===this.tournamentId)?.name||'Tournament';}
 
   normalizePhoneInput(value: string): string {
     return String(value || '').replace(/[^0-9]/g, '');
@@ -165,13 +139,12 @@ export class PlayerScoreComponent implements OnInit {
     if (this.lookupLoading) return;
     this.message = '';
     this.match = undefined;
-    if (!this.tournamentId || !this.format || !this.phone) {
-      this.message = 'Please select tournament, format, and enter phone number.';
-      return;
-    }
-    this.lookupLoading = true;
-    this.api.playerScoreLookup(this.tournamentId, this.format, this.normalizePhoneInput(this.phone)).subscribe({
-      next: res => {
+    const selected=this.tournaments.find(t=>t.id===this.tournamentId);
+    if(!selected||!this.phone.trim()){this.message='Select an active tournament and enter your registered phone number.';return;}
+    this.lookupLoading=true;
+    if(selected.team){const id=selected.id.slice(5);this.http.post<{token:string}>(this.config.apiBaseUrl()+'/team-events/'+encodeURIComponent(id)+'/mobile-lookup',{phone:this.phone}).subscribe({next:r=>{this.lookupLoading=false;this.router.navigate(['/team-event/score',id,r.token],{state:{phone:this.phone}});},error:e=>{this.lookupLoading=false;this.message=e?.error?.message||'No unfinished Team Event scorecard found for this phone. Contact Admin if needed.';this.cdr.detectChanges();}});return;}
+    forkJoin(selected.formats.map(format=>this.api.playerScoreLookup(selected.id,format,this.normalizePhoneInput(this.phone)))).subscribe({
+      next: responses=>{const found=responses.map((res,i)=>({res,format:selected.formats[i]})).filter(x=>x.res.found&&x.res.match);if(found.length!==1){this.lookupLoading=false;this.message=found.length>1?'Multiple active scorecards found. Contact Admin.':'No unfinished scorecard found for this phone.';this.cdr.detectChanges();return;}this.format=found[0].format;const res=found[0].res;
         this.lookupLoading = false;
         this.cdr.markForCheck();
         if (!res.found || !res.match) {

@@ -30,6 +30,7 @@ import { ApiService } from './services/api.service';
         <ng-container *ngIf="isAdmin()">
           <a routerLink="/tournaments">Add Tournament</a>
           <a routerLink="/gameday">Game Day</a>
+          <a routerLink="/team-event">Team Event</a>
           <a routerLink="/scores">Scores</a>
           <a routerLink="/audit-history">Audit History</a>
           <button type="button" class="nav-btn" (click)="logout()">Admin Logout</button>

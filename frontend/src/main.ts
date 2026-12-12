@@ -23,6 +23,8 @@ const adminGuard: CanActivateFn = (route, state) => {
 };
 
 const routes: Routes = [
+  { path: "team-event/score/:id/:token", loadComponent: () => import("./app/pages/team-event/team-mobile.component").then(m => m.TeamMobileComponent) },
+  { path: "team-event", loadComponent: () => import("./app/pages/team-event/team-event.component").then(m => m.TeamEventComponent), canActivate: [adminGuard] },
   { path: '', component: DashboardComponent },
   { path: 'tournaments', component: TournamentsComponent, canActivate: [adminGuard] },
   { path: 'registrations', component: RegistrationsComponent },

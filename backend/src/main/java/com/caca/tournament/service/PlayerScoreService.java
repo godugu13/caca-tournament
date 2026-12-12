@@ -27,6 +27,23 @@ public class PlayerScoreService {
     private final TournamentRepository tournamentRepository;
     private final ScoreAuditService scoreAuditService;
 
+    public record ActiveTournament(String id,String name,List<String> formats) {}
+    public List<ActiveTournament> activeTournaments() {
+        var result = new ArrayList<ActiveTournament>();
+        for(var t:tournamentRepository.findAll()) {
+            if("D".equalsIgnoreCase(t.getRecordStatus()) || "COMPLETED".equalsIgnoreCase(t.getStatus())) continue;
+            var matches=matchRepository.findActiveByTournamentIdOrderByRoundNumberAscBoardNumberAsc(t.getId());
+            var formats=new ArrayList<String>();
+            for(String f:matches.stream().map(Match::getFormat).filter(Objects::nonNull).distinct().toList()) {
+                var group=matches.stream().filter(m->f.equals(m.getFormat())).toList();
+                int latest=group.stream().mapToInt(this::roundSortValue).max().orElse(-1);
+                if(group.stream().anyMatch(m->roundSortValue(m)==latest&&!Boolean.TRUE.equals(m.getScoreFinalized())&&m.getPlayer2Id()!=null&&!m.getPlayer2Id().isBlank())) formats.add(f);
+            }
+            if(!formats.isEmpty()) result.add(new ActiveTournament(t.getId(),t.getName(),formats));
+        }
+        return result;
+    }
+
     public PlayerScoreLookupResponse lookup(String tournamentId, String format, String phone) {
         String normalizedPhone = normalizePhone(phone);
         if (tournamentId == null || tournamentId.isBlank()) {

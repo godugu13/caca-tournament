@@ -21,6 +21,9 @@ import java.util.Map;
 public class PlayerScoreController {
     private final PlayerScoreService playerScoreService;
 
+    @GetMapping("/active-tournaments")
+    public java.util.List<PlayerScoreService.ActiveTournament> activeTournaments(){return playerScoreService.activeTournaments();}
+
     @GetMapping("/lookup")
     public PlayerScoreLookupResponse lookup(@RequestParam String tournamentId,
                                             @RequestParam String format,

@@ -24,6 +24,7 @@ import { ApiService } from './services/api.service';
         <a routerLink="/">Dashboard</a>
         <a routerLink="/registrations">Register For</a>
         <a routerLink="/player-score">Player Score</a>
+        <a routerLink="/captain">Captain Portal</a>
         <a *ngIf="showTournamentLive" routerLink="/live" class="nav-live-link">🔴 Tournament Day - Live</a>
         <a routerLink="/brackets">Brackets</a>
         <a routerLink="/standings">Standings</a>

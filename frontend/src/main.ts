@@ -29,6 +29,7 @@ const teamEventGuard: CanActivateFn = (route, state) => inject(AdminAccessServic
   ? true : inject(Router).createUrlTree(['/admin-login'], { queryParams: { returnUrl: state.url } });
 
 const routes: Routes = [
+  { path: "captain", loadComponent: () => import("./app/pages/team-event/captain.component").then(m => m.CaptainComponent) },
   { path: "team-event/score/:id/:token", loadComponent: () => import("./app/pages/team-event/team-mobile.component").then(m => m.TeamMobileComponent) },
   { path: "team-event", loadComponent: () => import("./app/pages/team-event/team-event.component").then(m => m.TeamEventComponent), canActivate: [teamEventGuard] },
   { path: '', component: DashboardComponent },

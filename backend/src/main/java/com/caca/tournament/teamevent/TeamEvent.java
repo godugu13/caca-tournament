@@ -14,6 +14,19 @@ public class TeamEvent {
  private String name;
  private LocalDate date;
  private int teamSize=5, srrRounds=5, knockoutRounds=3, singles=1, doubles=2, boards=12, duration=35;
+ private boolean captainDraft;
+ private boolean teamsLocked;
+ // Persist with Mongo, but exclude private orders from all JSON event responses.
+ @com.fasterxml.jackson.annotation.JsonIgnore
+ private List<SubmittedOrder> submittedOrders=new ArrayList<>();
+ public record SubmittedOrder(String teamId,List<Integer> order) {}
+ public List<String> getLineupLocks(){return submittedOrders.stream().map(SubmittedOrder::teamId).toList();}
+ private Integer overrideCaptain;
+ private Integer draftGrade;
+ private boolean draftPaused;
+ private List<DraftPick> draftHistory=new ArrayList<>();
+ public record DraftPick(int grade,String teamId,String playerId,String time) {}
+ private String pairingMode="STRICT";
  private String rankingRule="FLEXIBLE";
  private List<Participant> participants=new ArrayList<>();
  private List<Team> teams=new ArrayList<>();
@@ -27,6 +40,8 @@ public class TeamEvent {
   public Match { revision = revision == null ? 0L : revision; }
   public Match(String type,List<String> a,List<String> b,int venue,int wave,Integer scoreA,Integer scoreB){this(type,a,b,venue,wave,scoreA,scoreB,null,null,0L);}
  }
- public record Team(String id,String name,String logo,List<String> playerIds) {}
- public record Participant(String id,String registrationId,String name,String phone,boolean cancelled) {}
+ public record Team(String id,String name,String logo,List<String> playerIds,Integer captainRank) {}
+ public record Participant(String id,String registrationId,String name,String phone,boolean cancelled,Integer grade,Integer historicalRank,String style,String preference,String description) {
+ public Participant(String id,String registrationId,String name,String phone,boolean cancelled){this(id,registrationId,name,phone,cancelled,null,null,null,null,null);}
+ }
 }

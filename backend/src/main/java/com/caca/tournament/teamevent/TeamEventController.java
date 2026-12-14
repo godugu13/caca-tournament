@@ -8,6 +8,10 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.http.HttpStatus;
 import org.springframework.dao.OptimisticLockingFailureException;
 import java.util.*;
+import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.web.multipart.MultipartFile;
 @RestController @RequestMapping("/api/team-events") @RequiredArgsConstructor
 public class TeamEventController {
  private final TeamEventRepository events;
@@ -129,6 +133,40 @@ public class TeamEventController {
  @GetMapping("/sources") public List<Tournament> sources(@RequestHeader("X-Admin-Pin") String pin){return tournaments.findAll().stream().filter(t->allowed(pin,t)).filter(t->!teamAdmin(pin)||"OPEN".equalsIgnoreCase(t.getStatus())).toList();}
  @GetMapping public List<TeamEvent> list(@RequestHeader("X-Admin-Pin") String pin){Set<String> ids=new HashSet<>();tournaments.findAll().stream().filter(t->allowed(pin,t)).forEach(t->ids.add(t.getId()));return events.findAll().stream().filter(e->ids.contains(e.getSourceTournamentId())).toList();}
  @GetMapping("/sources/{id}/participants") public List<TeamEvent.Participant> candidates(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin){source(id,pin);return registrations.findByTournamentIdAndRecordStatusNot(id,"D").stream().filter(r->"Singles".equalsIgnoreCase(r.getFormat())||r.getFormat()==null||r.getFormat().isBlank()).map(r->new TeamEvent.Participant(r.getId(),r.getId(),r.getPlayerName(),r.getPhone(),false)).toList();}
+ public record DraftRow(int row,String name,String grade,String team,String priority,String rank,String phone,String walkIn){}
+ public record DraftSheet(List<DraftRow> rows,List<TeamEvent.Participant> registrations){}
+ @PostMapping("/sources/{id}/draft-sheet")
+ public DraftSheet draftSheet(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestParam("file") MultipartFile file){
+  var eligible=candidates(id,pin);
+  if(file.isEmpty()||file.getSize()>1048576)throw bad("Use an Excel .xlsx file up to 1 MB.");
+  try(var stream=file.getInputStream();var book=new XSSFWorkbook(stream)){
+   var sheet=book.getSheetAt(0);
+   if(sheet.getLastRowNum()>1000)throw bad("Use at most 1,000 player rows.");
+   var format=new DataFormatter(Locale.US);
+   var rows=new ArrayList<DraftRow>();
+   var headers=List.of("Player Name","Grade","Team Name","Captain Priority","Player Rank","Phone","Walk-in");
+   for(int i=0;i<=sheet.getLastRowNum();i++){
+    var row=sheet.getRow(i);
+    if(row==null){if(i==0)throw bad("Missing header. Use the draft template.");continue;}
+    String[] values=new String[7];
+    for(int j=0;j<7;j++){
+     var cell=row.getCell(j);
+     if(cell!=null&&(cell.getCellType()==CellType.FORMULA||cell.getCellType()==CellType.ERROR))
+      throw bad("Row "+(i+1)+" contains a formula or error. Paste values only.");
+     values[j]=format.formatCellValue(cell).strip();
+     if(j==5&&cell!=null&&cell.getCellType()==CellType.NUMERIC)
+      values[j]=java.math.BigDecimal.valueOf(cell.getNumericCellValue()).stripTrailingZeros().toPlainString();
+     if(values[j].length()>200)throw bad("Row "+(i+1)+" has a value longer than 200 characters.");
+     if(i==0&&!headers.get(j).equalsIgnoreCase(values[j]))throw bad("Use the draft template. Column "+(j+1)+" must be "+headers.get(j)+".");
+    }
+    if(i>0&&!(values[0]+values[2]+values[3]+values[4]+values[5]+values[6]).isBlank())
+     rows.add(new DraftRow(i+1,values[0],values[1],values[2],values[3],values[4],values[5],values[6]));
+   }
+   if(rows.isEmpty())throw bad("Enter players on the first worksheet.");
+   return new DraftSheet(rows,eligible);
+  }catch(ResponseStatusException ex){throw ex;}
+  catch(Exception ex){throw bad("Cannot read this workbook. Use an unprotected .xlsx draft template.");}
+ }
  @PostMapping public TeamEvent create(@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){if(teamAdmin(pin)&&!"OPEN".equalsIgnoreCase(source(e.getSourceTournamentId(),pin).getStatus()))throw bad("Select an open registration source");source(e.getSourceTournamentId(),pin);e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(null);e.setVersion(null);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);return events.save(e);}
  @PutMapping("/{id}") public TeamEvent update(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){TeamEvent old=event(id,pin);if(old.getDraftGrade()!=null)throw bad("Setup locked during draft");if(!Objects.equals(old.getSourceTournamentId(),e.getSourceTournamentId()))throw bad("Registration source cannot change after creation");if(!Objects.equals(old.getVersion(),e.getVersion()))throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");if(old.getRounds()!=null&&!old.getRounds().isEmpty())throw bad("Event setup locked after round generation");e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(id);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);try{return events.save(e);}catch(OptimisticLockingFailureException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");}}
  @PostMapping("/{id}/rounds") public TeamEvent generate(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody Long version){

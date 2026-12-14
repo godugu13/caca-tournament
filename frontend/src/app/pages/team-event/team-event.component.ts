@@ -9,6 +9,8 @@ interface Participant { id:string; registrationId:string|null; name:string; phon
 interface Team { id:string; name:string; logo:string; playerIds:string[]; captainRank?:number; }
 interface Match {type:string;a:string[];b:string[];venue:number;wave:number;scoreA:number|null;scoreB:number|null;accessToken?:string;boardScores?:{a:number;b:number}[];}
 interface Round {number:number;encounters:{a:string;b:string|null;matches:Match[]}[];}
+interface DraftRow {row:number;name:string;grade:string;team:string;priority:string;rank:string;phone:string;walkIn:string;}
+interface DraftSheet {rows:DraftRow[];registrations:Participant[];}
 interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCaptain?:number; draftGrade?:number; draftPaused?:boolean; draftHistory?:{grade:number;teamId:string;playerId:string;time:string}[]; captainDraft?:boolean; id?:string; version?:number; sourceTournamentId:string; name:string; date:string; teamSize:number; srrRounds:number; knockoutRounds:number; singles:number; doubles:number; boards:number; duration:number; rankingRule:string; pairingMode?:string; participants:Participant[]; teams?:Team[]; rounds?:Round[]; knockouts?:Round[]; seeds?:string[]; }
 @Component({standalone:true,imports:[CommonModule,FormsModule],template:`
 <section class="te"><h1>Team Event <small>30.7Ta</small></h1><p>Event setup, participant pool & team formation</p>
@@ -48,6 +50,22 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCapt
 <label>Players per team<input type="number" min="2" max="20" [(ngModel)]="draft.teamSize" [disabled]="roster.length>0 || busy"></label><label>SRR rounds<input type="number" min="1" max="30" [(ngModel)]="draft.srrRounds"></label><label>Knockout rounds<select [(ngModel)]="draft.knockoutRounds"><option *ngFor="let n of [1,2,3,4,5]" [ngValue]="n">{{n}} (top {{power(n)}})</option></select></label>
 <label>Singles per encounter<input type="number" min="0" [(ngModel)]="draft.singles"></label><label>Doubles per encounter<input type="number" min="0" [(ngModel)]="draft.doubles"></label><label>Available boards<input type="number" min="1" [(ngModel)]="draft.boards"></label><label>Match duration (minutes)<input type="number" min="1" [(ngModel)]="draft.duration"></label><label>Rank restrictions<select [(ngModel)]="draft.rankingRule"><option value="FLEXIBLE">Flexible</option><option value="STRICT">Same rank</option><option *ngIf="draft.rankingRule==='CUSTOM'" disabled value="CUSTOM">Custom unavailable</option></select></label></div>
 <div class="stats"><div><b>{{active}}</b>Participants</div><div><b>{{teams}}</b>Complete teams</div><div><b>{{reserves}}</b>Reserves</div><div><b>{{matches}}</b>SRR matches</div></div><p *ngIf="teams % 2">Odd team count: one bye per round.</p><p class="problem" *ngIf="teams>=2 && teams < power(draft.knockoutRounds)">Knockout size will automatically reduce to fit the available teams.</p><p *ngIf="!validLineup">Singles + twice Doubles must equal team size.</p></fieldset></div>
+<div class="panel" *ngIf="!draft.draftGrade && !draft.teamsLocked && !started">
+<h2>Excel draft setup</h2>
+<a href="assets/CACA-Draft.xlsx" download>Download Excel template</a>
+<p>Select a registration source and set the team size first. Enter one row per player. G1 rows create teams. Leave other team names empty for live drafting.</p>
+<label>Upload completed template (.xlsx, up to 1 MB)<input type="file" accept=".xlsx" [disabled]="busy || !draft.sourceTournamentId" (change)="readDraft($event)"></label>
+<p class="problem" role="alert" *ngIf="sheetError">{{sheetError}}</p>
+<div *ngIf="preview as plan">
+<h3>Preview · {{plan.teams.length}} teams · {{plan.players.length}} players</h3>
+<p *ngFor="let t of plan.teams">C{{t.captainRank}} · {{t.name}} — {{previewName(t,plan.players)}}</p>
+<p *ngFor="let g of grades">G{{g}} · {{previewCount(g,plan.players)}} {{g===1?'captains assigned':'available for drafting'}}</p>
+<details><summary>Review grades, ranks and walk-ins</summary>
+<p *ngFor="let p of plan.players">G{{p.grade}} · Rank {{p.historicalRank}} · {{p.name}}{{p.registrationId?'':' (walk-in)'}}</p></details>
+<p>Applying replaces the active player pool and team assignments. Existing cancelled players stay cancelled. Save Team Event to keep changes.</p>
+<button class="primary" [disabled]="busy" (click)="applySheet()">Apply to setup</button>
+<button (click)="preview=null">Discard</button>
+</div></div>
 <div class="panel"><h2>Participant pool <button (click)="playersOpen=!playersOpen">{{playersOpen?'Collapse':'Expand'}}</button></h2><fieldset *ngIf="playersOpen" [disabled]="!!draft.draftGrade || started || busy"><button (click)="fetchCandidates()" [disabled]="busy || !draft.sourceTournamentId">Load registrations</button> <button (click)="importAll()" [disabled]="busy || !candidates.length">Import all available</button>
 <div *ngFor="let p of candidates" class="person"><span>{{p.name}}</span><button (click)="importOne(p)" [disabled]="has(p) || busy">{{has(p)?'Imported':'Import'}}</button></div>
 <h3>Add walk-in</h3><div class="fields"><label>Name<input [(ngModel)]="walkName"></label><label>Phone<input [(ngModel)]="walkPhone" type="tel"></label></div><button (click)="addWalk()" [disabled]="!walkName.trim() || busy">Add player</button>
@@ -84,11 +102,92 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  private pollDraft(){if(!this.draft.id||!this.draft.draftGrade||this.busy||this.draftPolling)return;const id=this.draft.id;this.draftPolling=true;this.http.get<EventSetup>(this.url+'/'+encodeURIComponent(id)+'/draft',this.options).pipe(captainRequestTimeout(10000)).subscribe({next:e=>{this.draftPolling=false;if(this.draft.id===id&&!this.busy&&(e.version??0)>(this.draft.version??0)){this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.cdr.detectChanges();}},error:()=>{this.draftPolling=false;}});}
  draftCommand(grade:number,paused:boolean){if(!this.draft.id||this.busy)return;this.draftError="";this.busy=true;this.http.post<EventSetup>(this.url+'/'+encodeURIComponent(this.draft.id)+'/draft',{grade,paused},this.options).pipe(captainRequestTimeout(20000)).subscribe({next:e=>{this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.busy=false;this.message='Draft updated.';this.cdr.detectChanges();},error:e=>{this.draftError=e.error?.message || (e.name==='TimeoutError'?'Draft request timed out.':'Unable to update draft. Check connection and try again.');this.fail(e);}});}
  get active(){return this.draft.participants.filter(p=>!p.cancelled).length;} get teams(){return this.draft.teamSize>0?Math.floor(this.active/this.draft.teamSize):0;} get reserves(){return this.draft.teamSize>0?this.active%this.draft.teamSize:0;} get matches(){return Math.floor(this.teams/2)*(this.draft.singles+this.draft.doubles)*this.draft.srrRounds;} get validLineup(){return this.draft.teamSize>=2&&this.draft.singles>=0&&this.draft.doubles>=0&&this.draft.singles+2*this.draft.doubles===this.draft.teamSize;}
- get messageError(){return !!this.message&&!/saved successfully|eligible registrations found|reset authorized|draft updated|link copied|logo ready/i.test(this.message);}
+ get messageError(){return !!this.message&&!/saved successfully|eligible registrations found|reset authorized|draft updated|link copied|logo ready|draft prepared/i.test(this.message);}
  private fail(e:any){this.busy=false;this.message=e.status===403?'Access denied. Use an authorized tournament PIN.':e.status===409?'Event changed elsewhere. Refresh before editing.':(e.error?.message || 'Unable to save or load the event. Please retry.');this.cdr.detectChanges();}
  load(){this.busy=true;this.http.get<typeof this.sources>(this.url+'/sources',this.options).subscribe({next:s=>{this.sources=s;this.http.get<EventSetup[]>(this.url,this.options).subscribe({next:e=>{this.events=e;if(this.draft.id&&this.started){const current=e.find(x=>x.id===this.draft.id);if(current){this.draft=structuredClone(current);this.latest();}}this.busy=false;this.cdr.detectChanges();},error:e=>this.fail(e)});},error:e=>this.fail(e)});}
- newEvent(){this.editingRounds=false;this.passwords={};this.draft=this.blank();this.configOpen=this.playersOpen=this.teamsOpen=true;this.selectedRound=0;this.selectedKO=false;this.candidates=[];this.message='';} open(id:string){this.editingRounds=false;this.passwords={};const e=this.events.find(x=>x.id===id);if(e){this.draft=structuredClone(e);this.draft.teams??=[];this.candidates=[];this.message='';this.latest();}else this.newEvent();}
- sourceChanged(){this.candidates=[];this.draft.participants=[];}
+ preview:{players:Participant[];teams:Team[];size:number;source:string}|null=null;
+ sheetError='';
+ previewCount(g:number,players:Participant[]){return players.filter(p=>p.grade===g).length;}
+ previewName(t:Team,players:Participant[]){return players.find(p=>p.id===t.playerIds[0])?.name;}
+ readDraft(event:Event){
+  const input=event.target as HTMLInputElement;
+  const file=input.files?.[0];input.value='';this.preview=null;this.sheetError='';
+  if(!file)return;
+  if(file.size>1048576||!file.name.toLowerCase().endsWith('.xlsx')){this.sheetError='Select an .xlsx file up to 1 MB.';return;}
+  const body=new FormData();body.append('file',file);
+  this.busy=true;
+  this.http.post<DraftSheet>(this.url+'/sources/'+encodeURIComponent(this.draft.sourceTournamentId)+'/draft-sheet',body,this.options)
+   .pipe(captainRequestTimeout(30000)).subscribe({next:data=>{
+    this.busy=false;
+    try{this.preview=this.prepareSheet(data);}catch(err){this.sheetError=err instanceof Error?err.message:'Invalid roster';}
+    this.cdr.detectChanges();
+   },error:e=>{this.busy=false;this.sheetError=e.error?.message||'Upload failed. Check the file and try again.';this.cdr.detectChanges();}});
+ }
+ prepareSheet(data:DraftSheet){
+  const size=this.draft.teamSize,source=this.draft.sourceTournamentId;
+  const key=(s:string)=>s.trim().replace(/\s+/g,' ').toLowerCase();
+  const phone=(s:string)=> (s||'').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,'');
+  const uid=()=>Array.from(crypto.getRandomValues(new Uint32Array(4)),v=>v.toString(16)).join('-');
+  const players:Participant[]=[],teams:Team[]=[];
+  const seen=new Set<string>(),phones=new Set<string>(),names=new Set<string>();
+  const pool=[...this.draft.participants,...data.registrations.filter(p=>!this.draft.participants.some(q=>q.id===p.id||q.registrationId===p.id))];
+  const n=data.rows.filter(r=>/^G?1$/i.test(r.grade)).length;
+  if(!Number.isInteger(size)||size<2||size>20)throw Error('Set the team size first.');
+  if(n<2||n>200)throw Error('Enter 2–200 G1 captains.');
+  const counts=Array(size+1).fill(0) as number[];
+  const explicit=data.rows.some(r=>!!r.priority);
+  for(const r of data.rows){
+   const at='Row '+r.row+' — ';
+   const g=Number(r.grade.replace(/^G/i,''));
+   if(!r.name||!Number.isInteger(g)||g<1||g>size)throw Error(at+'enter a name and grade G1–G'+size+'.');
+   if(!/^(yes|no|y|n)?$/i.test(r.walkIn))throw Error(at+'use Yes or No for Walk-in.');
+   const walk=/^(yes|y)$/i.test(r.walkIn),tel=phone(r.phone);
+   if(r.phone&&(!/^[+() .0-9-]+$/.test(r.phone)||tel.length<7||tel.length>15))throw Error(at+'check the phone number.');
+   const byName=pool.filter(p=>key(p.name)===key(r.name));
+   const matches=byName.filter(p=>!tel||phone(p.phone)===tel||!phone(p.phone));
+   if(matches.length>1)throw Error(at+'multiple matches. Supply a unique phone number.');
+   const found=matches[0];
+   if(found?.cancelled)throw Error(at+'player is cancelled.');
+   if(!found&&!walk)throw Error(at+'no matching registration. Check name and phone or mark Walk-in Yes.');
+   if(!found&&byName.length&&!tel)throw Error(at+'add a phone to distinguish names.');
+   if(found?.registrationId&&walk)throw Error(at+'already registered. Remove the Walk-in flag.');
+   const id=found?.id||uid(),identity=key(r.name)+'|'+(tel||phone(found?.phone||''));
+   if(seen.has(id)||seen.has(identity)||players.some(q=>key(q.name)===key(r.name)&&(!phone(q.phone)||!tel&&!found?.phone)))throw Error(at+'duplicate player.');
+   seen.add(id);seen.add(identity);
+   const rank=r.rank?Number(r.rank):players.length+1;
+   if(!Number.isInteger(rank)||rank<1||rank>2147483647)throw Error(at+'use a positive whole player rank.');
+   const p:Participant={...found,id,registrationId:found?.registrationId??null,name:found?.name||r.name,phone:found?.phone||r.phone,cancelled:false,grade:g,historicalRank:rank};
+   players.push(p);counts[g]++;
+   if(g!==1){if(r.team||r.priority)throw Error(at+'only G1 captains receive teams and priority.');continue;}
+   const priority=explicit?Number(r.priority.replace(/^C/i,'')):teams.length+1;
+   if(!Number.isInteger(priority)||priority<1||priority>n||teams.some(t=>t.captainRank===priority))throw Error(at+'use unique priorities C1–C'+n+' or leave all priorities blank.');
+   if(!r.team||r.team.length>100||names.has(key(r.team)))throw Error(at+'enter a unique team name of up to 100 characters.');
+   names.add(key(r.team));
+   const number=phone(p.phone);
+   if(number.length<7||phones.has(number))throw Error(at+'each captain needs a unique phone for login.');
+   phones.add(number);
+   const old=this.roster.find(t=>t.playerIds[0]===id);
+   teams.push({id:old?.id||uid(),name:r.team,logo:this.roster.find(t=>key(t.name)===key(r.team))?.logo||'',captainRank:priority,playerIds:[id,...Array(size-1).fill('')]});
+  }
+  const gaps=counts.map((v,i)=>i&&v<n?'G'+i+' needs '+(n-v)+' more':'').filter(Boolean);
+  if(gaps.length)throw Error(gaps.join(', ')+'. Each grade needs at least '+n+' players.');
+  if(Math.floor(players.length/size)!==n)throw Error('For '+n+' teams list '+n*size+' players plus at most '+(size-1)+' reserves.');
+  if(players.length+this.draft.participants.filter(p=>p.cancelled).length>1000)throw Error('Maximum 1,000 participants including cancellations.');
+  teams.sort((a,b)=>a.captainRank!-b.captainRank!);
+  return {players,teams,size,source};
+ }
+ applySheet(){
+  const plan=this.preview;
+  if(!plan||this.started||this.draft.draftGrade||this.draft.teamsLocked)return;
+  if(plan.size!==this.draft.teamSize||plan.source!==this.draft.sourceTournamentId){this.sheetError='Setup changed. Upload the workbook again.';this.preview=null;return;}
+  if(!confirm('Replace current assignments and active participants with this preview? Save Team Event will persist the changes.'))return;
+  this.draft.participants=[...plan.players,...this.draft.participants.filter(p=>p.cancelled)];
+  this.draft.teams=plan.teams;this.draft.captainDraft=true;
+  this.preview=null;this.playersOpen=false;this.teamsOpen=true;this.candidates=[];
+  this.message='Draft prepared. Save Team Event, then have captains register before activating G2.';
+ }
+ newEvent(){this.preview=null;this.sheetError='';this.editingRounds=false;this.passwords={};this.draft=this.blank();this.configOpen=this.playersOpen=this.teamsOpen=true;this.selectedRound=0;this.selectedKO=false;this.candidates=[];this.message='';} open(id:string){this.preview=null;this.sheetError='';this.editingRounds=false;this.passwords={};const e=this.events.find(x=>x.id===id);if(e){this.draft=structuredClone(e);this.draft.teams??=[];this.candidates=[];this.message='';this.latest();}else this.newEvent();}
+ sourceChanged(){this.preview=null;this.sheetError='';this.candidates=[];this.draft.participants=[];}
  fetchCandidates(){this.busy=true;this.http.get<Participant[]>(this.url+'/sources/'+encodeURIComponent(this.draft.sourceTournamentId)+'/participants',this.options).subscribe({next:p=>{this.candidates=p;this.busy=false;this.message=`${p.length} eligible registrations found.`;this.cdr.detectChanges();},error:e=>this.fail(e)});}
  has(p:Participant){return this.draft.participants.some(x=>x.registrationId===p.registrationId);} importOne(p:Participant){if(!this.has(p))this.draft.participants.push({...p});} importAll(){this.candidates.forEach(p=>this.importOne(p));}
  addWalk(){if(this.walkName.trim()){this.draft.participants.push({id:Array.from(crypto.getRandomValues(new Uint32Array(4)),v=>v.toString(16)).join('-'),registrationId:null,name:this.walkName.trim(),phone:this.walkPhone.trim(),cancelled:false});this.walkName='';this.walkPhone='';}}

@@ -13,7 +13,7 @@ interface DraftRow {row:number;name:string;grade:string;team:string;priority:str
 interface DraftSheet {rows:DraftRow[];registrations:Participant[];}
 interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCaptain?:number; draftGrade?:number; draftPaused?:boolean; draftHistory?:{grade:number;teamId:string;playerId:string;time:string}[]; captainDraft?:boolean; id?:string; version?:number; sourceTournamentId:string; name:string; date:string; teamSize:number; srrRounds:number; knockoutRounds:number; singles:number; doubles:number; boards:number; duration:number; rankingRule:string; pairingMode?:string; participants:Participant[]; teams?:Team[]; rounds?:Round[]; knockouts?:Round[]; seeds?:string[]; }
 @Component({standalone:true,imports:[CommonModule,FormsModule],template:`
-<section class="te"><h1>Team Event <small>30.8Th</small></h1><p>Event setup, participant pool & team formation</p>
+<section class="te"><h1>Team Event <small>30.8Ti</small></h1><p>Event setup, participant pool & team formation</p>
 <div *ngIf="message" [class.problem]="messageError" role="status" class="notice">{{message}}</div>
 <div class="panel"><button (click)="newEvent()" [disabled]="busy">New Team Event</button> <button (click)="load()" [disabled]="busy">Refresh</button>
 <label>Continue existing event<select [ngModel]="draft.id || ''" (ngModelChange)="open($event)" [disabled]="busy"><option value="">New event</option><option *ngFor="let e of events" [value]="e.id">{{e.name}} — {{e.date}}</option></select></label></div>
@@ -143,7 +143,76 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCapt
 <th scope="col" *ngFor="let group of groups">{{group.label}} ({{group.players.length}})</th></tr></thead>
 <tbody><tr><td *ngFor="let group of groups"><div *ngFor="let p of group.players">{{p.name}}</div><span *ngIf="!group.players.length">—</span></td></tr></tbody></table></div>
 <p *ngIf="draft.captainDraft && !draft.draftGrade">Click Save Team Event after edits. Confirm each captain has a unique roster phone. Captains can open the draft with that number.</p><p *ngIf="!ready && !draft.captainDraft">Complete all teams and resolve duplicate names before SRR readiness.</p><p *ngIf="ready && !draft.captainDraft">Team formation complete. Save before generating rounds.</p></fieldset></div>
-<div class="panel" *ngIf="draft.id && draft.captainDraft"><h2>Live Draft</h2><p *ngIf="draftError" role="alert" class="draft-error">{{draftError}}</p><div class="notice"><strong>Grade readiness</strong><div *ngFor="let g of grades">G{{g}}: {{availableGrade(g)}} available / {{teams}} teams <span *ngIf="g===1"> · {{gradeCount(1)-availableGrade(1)}} assigned</span> <span *ngIf="g>1 && availableGrade(g)<remainingGrade(g)"> — Missing {{remainingGrade(g)-availableGrade(g)}}</span></div></div><p>Captains select this event and enter their roster phone. Keep phone numbers private. A PIN is required only for SRR lineups. Even grades run highest C number first; odd grades reverse. Screens refresh every two seconds during drafting.</p><p>Active grade: {{draft.draftGrade || 'Not started'}} · {{draft.draftPaused?'Paused':'Open when activated'}}</p><button class="draft-start" *ngIf="!draft.draftGrade" (click)="draftCommand(2,false)" [disabled]="busy">Start G2 draft</button><ng-container *ngIf="draft.draftGrade as g"><button *ngIf="!draft.teamsLocked" (click)="draftCommand(g,!draft.draftPaused)" [disabled]="busy">{{draft.draftPaused?'Resume':'Pause'}}</button><button *ngIf="g<draft.teamSize && !draft.teamsLocked" (click)="draftCommand(g+1,false)" [disabled]="busy">Activate G{{g+1}}</button><p>Current captain: {{currentDraftCaptain || 'Grade complete'}}</p><p *ngIf="!currentDraftCaptain">Review selections before activating next grade. Lock teams when every roster is complete.</p><article *ngFor="let t of roster">C{{t.captainRank}} · {{draftPlayer(t.playerIds[0])}} · Ph# {{captainPhone(t)}} · {{t.name}} — {{assignedCount(t)}} / {{draft.teamSize}} <span *ngIf="t.playerIds[g-1]"> · {{draftPlayer(t.playerIds[g-1])}}</span></article><div *ngIf="!draft.teamsLocked"><label>Override current turn<select #override><option *ngFor="let t of roster" [value]="t.captainRank" [disabled]="!!t.playerIds[g-1]">C{{t.captainRank}} · {{t.name}}</option></select></label><button [disabled]="busy || !currentDraftCaptain" (click)="manageDraft('OVERRIDE',+override.value)">Set turn</button> <button [disabled]="busy || !draft.draftHistory?.length" (click)="manageDraft('UNDO')">Undo last pick</button> <button class="primary" [disabled]="busy || completeTeams!==teams" (click)="manageDraft('LOCK')">Lock final teams</button></div><p *ngIf="draft.teamsLocked">Teams locked. Generate SRR pairings under Tournament Execution. Both captains must lock their lineups before scoring.</p><h3>Selection history</h3><p *ngFor="let h of draft.draftHistory">{{h.time | date:'shortTime'}} · G{{h.grade}} · {{draftTeam(h.teamId)}} · {{draftPlayer(h.playerId)}}</p></ng-container></div><button class="primary" (click)="save()" [disabled]="!!draft.draftGrade || started || busy || !validTeams || !validLineup || !draft.name.trim() || !draft.date || (!draft.sourceTournamentId && !draft.participants.length)">{{busy?'Please wait…':'Save Team Event'}}</button></div></section>`,styles:[`.draft-error,.problem,.notice.problem{color:#b42318;font-weight:400;background:transparent;padding:0} .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.setup{display:flex;flex-direction:column}.setup.reverse>.panel:nth-child(1){order:3}.setup.reverse>.panel:nth-child(2){order:2}.setup.reverse>.panel:nth-child(3){order:1}.setup.reverse>button{display:none}.execution{box-shadow:0 4px 18px #16354c12}.encounter{margin:10px 0}.encounter h4{display:flex;align-items:center;gap:8px}.encounter img,.pair img{width:30px;height:30px;object-fit:contain}.bracket{display:flex;gap:24px;overflow:auto}.column{min-width:210px;display:flex;flex-direction:column;justify-content:space-around;gap:12px}.pair{display:flex;flex-direction:column;gap:8px;text-align:left;background:#f0f7fb;position:relative}.pair span{display:flex;align-items:center;gap:5px}.winner{font-weight:bold;color:#187644}  fieldset{border:0;padding:0;margin:0;min-width:0} table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.teamgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:14px}.teamcard{border:1px solid #c7dbe7;border-radius:10px;padding:12px}.teamcard header{display:flex;align-items:center;gap:12px;background:#006b91;color:white;padding:12px;border-radius:8px}.teamcard img,.initials{width:56px;height:56px;object-fit:contain;background:white;color:#006b91;border-radius:8px}.initials{display:grid;place-items:center;font-weight:bold} .te{max-width:1100px;margin:auto;padding:12px;color:#16354c}.panel{border:1px solid #c7dbe7;border-radius:12px;padding:16px;margin:12px 0;background:#fff}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}label{display:flex;flex-direction:column;gap:5px;margin:8px 0}input,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #a7bdce;border-radius:6px;color:#16354c;background:white}button{padding:8px 12px;border:1px solid #00749b;border-radius:6px;background:white;color:#005c80;cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:#006b91;color:white}.stats{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.stats div{flex:1;min-width:100px;background:#edf6fa;padding:12px;border-radius:8px}.stats b{display:block;font-size:24px}.person{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e2e8ee;padding:8px 0}.person small{display:block;color:#52697b}.notice{padding:12px;background:#edf6fa;border-radius:8px}
+<div class="panel live-draft" *ngIf="draft.id && draft.captainDraft">
+<h2>Live Draft</h2>
+<p *ngIf="draftError" role="alert" class="draft-error">{{draftError}}</p>
+<div *ngIf="!draft.draftGrade">
+<p>Save the captain roster first. Captains join using their phone number. G2 starts with the highest captain number.</p>
+<button class="draft-start" (click)="draftCommand(2,false)" [disabled]="busy">Start G2 draft</button>
+</div>
+<ng-container *ngIf="draft.draftGrade as g">
+<div *ngIf="!draft.teamsLocked" class="draft-desk">
+<div class="draft-row">
+<div><strong>G{{g}} · {{draft.draftPaused?'Paused':gradeDone(g)?'Complete':'In progress'}}</strong>
+<div class="pick-count">{{pickedCount(g)}} of {{roster.length}} picks complete</div></div>
+<div class="draft-actions">
+<button *ngIf="!gradeDone(g) || draft.draftPaused" (click)="draftCommand(g,!draft.draftPaused)" [disabled]="busy">{{draft.draftPaused?'Resume':'Pause'}} G{{g}}</button>
+<button *ngIf="g<draft.teamSize" (click)="draftCommand(g+1,false)" [disabled]="!canAdvance(g)" aria-describedby="grade-hint">Activate G{{g+1}}</button>
+</div></div>
+<div class="turn-focus" *ngIf="turnTeam as current" role="status">
+<span>Current captain</span><strong>C{{current.captainRank}} · {{draftPlayer(current.playerIds[0])}}</strong><span>{{current.name}}</span>
+</div>
+<p class="draft-hint" id="grade-hint" *ngIf="g<draft.teamSize">{{advanceHint(g)}}</p>
+<details *ngIf="!gradeDone(g) && eligibleTurns(g).length">
+<summary>Override current turn</summary>
+<p>Give one pick to another waiting captain. Normal order resumes after that pick.</p>
+<div class="draft-actions override-row">
+<label>Captain for this pick
+<select [ngModel]="chosenTurn(g)" (ngModelChange)="selectTurn(g,$event)" [disabled]="busy">
+<option value="">Select a captain</option>
+<option *ngFor="let t of eligibleTurns(g)" [value]="t.id">C{{t.captainRank}} · {{t.name}}</option>
+</select></label>
+<button [disabled]="busy || !chosenTurn(g)" (click)="setTurn(g)">Set turn</button>
+</div></details>
+</div>
+<p *ngIf="draft.teamsLocked" class="notice">Teams locked. Generate SRR pairings under Tournament Execution.</p>
+</ng-container>
+<details [open]="!draft.draftGrade" class="grade-info">
+<summary>Grade readiness</summary>
+<div *ngFor="let grade of grades">G{{grade}} · {{availableGrade(grade)}} available · {{pickedCount(grade)}} assigned
+<span class="problem" *ngIf="grade>1 && availableGrade(grade)<remainingGrade(grade)"> — Missing {{remainingGrade(grade)-availableGrade(grade)}}</span></div>
+<p>Even grades start with the highest captain number. Odd grades go in reverse order.</p>
+</details>
+<ng-container *ngIf="draft.draftGrade as g">
+<h3>G{{g}} selections</h3>
+<article class="draft-team" *ngFor="let t of roster" [class.on-turn]="!draft.teamsLocked && turnTeam===t">
+<div><strong>C{{t.captainRank}} · {{draftPlayer(t.playerIds[0])}}</strong> · {{t.name}}<small>Ph# {{captainPhone(t)}} · {{assignedCount(t)}} / {{draft.teamSize}} assigned</small></div>
+<span>{{t.playerIds[g-1]?draftPlayer(t.playerIds[g-1]):turnTeam===t?'Current turn':'Waiting'}}</span></article>
+<div class="draft-row finalize" *ngIf="g===draft.teamSize && !draft.teamsLocked">
+<div><strong>Final roster review</strong><div>{{completeTeams}} of {{roster.length}} teams complete</div></div>
+<button [disabled]="busy || draft.draftPaused || !gradeDone(g) || completeTeams!==teams || roster.length!==teams" (click)="manageDraft('LOCK')">Lock final teams</button>
+</div>
+<div class="draft-row history-title"><h3>Selection history</h3>
+<button *ngIf="!draft.teamsLocked && draft.draftHistory?.length" [disabled]="busy" (click)="manageDraft('UNDO')">Undo last pick</button></div>
+<p *ngIf="!draft.draftHistory?.length">No picks yet.</p>
+<p *ngFor="let h of recentPicks">{{h.time | date:'shortTime'}} · G{{h.grade}} · {{draftTeam(h.teamId)}} · {{draftPlayer(h.playerId)}}</p>
+</ng-container>
+</div><button *ngIf="!draft.draftGrade && !started" class="primary" (click)="save()" [disabled]="busy || !validTeams || !validLineup || !draft.name.trim() || !draft.date || (!draft.sourceTournamentId && !draft.participants.length)">{{busy?'Please wait…':'Save Team Event'}}</button></div></section>`,styles:[`.draft-error,.problem,.notice.problem{color:#b42318;font-weight:400;background:transparent;padding:0} .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.setup{display:flex;flex-direction:column}.setup.reverse>.panel:nth-child(1){order:3}.setup.reverse>.panel:nth-child(2){order:2}.setup.reverse>.panel:nth-child(3){order:1}.setup.reverse>button{display:none}.execution{box-shadow:0 4px 18px #16354c12}.encounter{margin:10px 0}.encounter h4{display:flex;align-items:center;gap:8px}.encounter img,.pair img{width:30px;height:30px;object-fit:contain}.bracket{display:flex;gap:24px;overflow:auto}.column{min-width:210px;display:flex;flex-direction:column;justify-content:space-around;gap:12px}.pair{display:flex;flex-direction:column;gap:8px;text-align:left;background:#f0f7fb;position:relative}.pair span{display:flex;align-items:center;gap:5px}.winner{font-weight:bold;color:#187644}  fieldset{border:0;padding:0;margin:0;min-width:0} table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.teamgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:14px}.teamcard{border:1px solid #c7dbe7;border-radius:10px;padding:12px}.teamcard header{display:flex;align-items:center;gap:12px;background:#006b91;color:white;padding:12px;border-radius:8px}.teamcard img,.initials{width:56px;height:56px;object-fit:contain;background:white;color:#006b91;border-radius:8px}.initials{display:grid;place-items:center;font-weight:bold} .te{max-width:1100px;margin:auto;padding:12px;color:#16354c}.panel{border:1px solid #c7dbe7;border-radius:12px;padding:16px;margin:12px 0;background:#fff}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}label{display:flex;flex-direction:column;gap:5px;margin:8px 0}input,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #a7bdce;border-radius:6px;color:#16354c;background:white}button{padding:8px 12px;border:1px solid #00749b;border-radius:6px;background:white;color:#005c80;cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:#006b91;color:white}.stats{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.stats div{flex:1;min-width:100px;background:#edf6fa;padding:12px;border-radius:8px}.stats b{display:block;font-size:24px}.person{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e2e8ee;padding:8px 0}.person small{display:block;color:#52697b}.notice{padding:12px;background:#edf6fa;border-radius:8px}
+.draft-desk{border:1px solid #cbdde7;border-radius:10px;padding:15px;margin:12px 0}
+.draft-row,.draft-team,.draft-actions,.turn-focus{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.draft-row,.draft-team{justify-content:space-between}
+.draft-actions{gap:12px;max-width:100%}.draft-desk,.draft-actions,.draft-row>*{min-width:0}.turn-focus,.draft-hint{overflow-wrap:anywhere}.live-draft button{margin:0;min-height:38px;padding:9px 16px}
+.te .live-draft button:disabled{background:#e9eff2;color:#576b78;border-color:#d4dfe5;opacity:1;cursor:not-allowed}
+.turn-focus{margin-top:14px;background:#e6f4f8;border-left:4px solid #317e94;border-radius:5px;padding:11px 13px;color:#164b63;gap:6px 12px}
+.turn-focus strong{font-size:1.06em}.draft-hint,.pick-count,.draft-team small{color:#496275;font-size:14px}
+.pick-count,.draft-team small{display:block;margin-top:4px}.draft-hint{margin:10px 0 0}
+.live-draft details{margin-top:14px}.live-draft summary{color:#275971;font-weight:600;cursor:pointer}
+.override-row{align-items:flex-end}.override-row label{flex:1 1 210px;min-width:0;margin:0}.override-row select{min-height:38px}
+.draft-team{padding:10px;border-bottom:1px solid #dae6ec;overflow-wrap:anywhere}
+.draft-team.on-turn{background:#eff8fb;color:#164b63}.draft-team.on-turn>span{font-weight:600}
+.history-title,.finalize{margin-top:18px;padding-top:14px;border-top:1px solid #c9dce5}
+.history-title h3{margin:0}.grade-info{padding:12px;background:#f5f9fb;border-radius:8px}
+@media(max-width:520px){.draft-actions{width:100%}.draft-actions button{flex:1 1 105px;min-height:44px}.override-row label{flex-basis:100%}.turn-focus{align-items:flex-start;flex-direction:column}.draft-desk{padding:10px}}
 .recovery{background:#edf5f8;padding:12px;margin-top:10px;border-radius:8px}.recovery input[readonly]{font-family:monospace;font-size:15px;margin-bottom:8px}.teamcard header.team-banner{background:#175674;overflow-wrap:anywhere;line-height:1.55}
 .team-banner strong{display:block;font-size:17px}.team-banner img,.team-banner .initials{flex:none}
 .pool-scroll{overflow-x:auto}.grade-pool th{background:#285b71;color:white}
@@ -209,13 +278,49 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  manageDraft(action:string,captainRank?:number){if(action!=='OVERRIDE'&&!confirm(action==='LOCK'?'Lock all final rosters?':'Undo the most recent selection and pause drafting?'))return;this.execute('draft-admin',{version:this.draft.version,action,captainRank});}
  draftError=""; availableGrade(g:number){return this.unassigned.filter(p=>p.grade===g).length;} remainingGrade(g:number){return Math.max(0,this.teams-this.roster.filter(t=>!!t.playerIds[g-1]).length);}
  private draftTimer:any; private draftPolling=false;
- get currentDraftCaptain(){const g=this.draft.draftGrade;if(!g||this.draft.teamsLocked)return '';if(this.draft.overrideCaptain)return 'C'+this.draft.overrideCaptain;const ranks=this.roster.filter(t=>!t.playerIds[g-1]).map(t=>t.captainRank??0).sort((a,b)=>g%2===0?b-a:a-b);return ranks.length?'C'+ranks[0]:'';}
+ private selectedTurn='';private turnContext='';
+ pickedCount(g:number){return this.roster.filter(t=>!!t.playerIds[g-1]).length;}
+ gradeDone(g:number){return this.roster.length>=2 && this.pickedCount(g)===this.roster.length;}
+ get recentPicks(){return [...(this.draft.draftHistory||[])].reverse();}
+ get turnTeam(){
+  const g=this.draft.draftGrade;
+  if(!g||this.draft.teamsLocked)return undefined;
+  const waiting=this.roster.filter(t=>!t.playerIds[g-1]&&t.captainRank);
+  return waiting.find(t=>t.captainRank===this.draft.overrideCaptain)||
+    waiting.sort((a,b)=>g%2===0?b.captainRank!-a.captainRank!:a.captainRank!-b.captainRank!)[0];
+ }
+ eligibleTurns(g:number){
+  const current=this.turnTeam;
+  return this.roster.filter(t=>t!==current&&!t.playerIds[g-1]&&t.captainRank);
+ }
+ private turnKey(g:number){return [this.draft.id,this.draft.version,g].join('/');}
+ selectTurn(g:number,id:string){this.selectedTurn=id;this.turnContext=this.turnKey(g);}
+ chosenTurn(g:number){return this.turnContext===this.turnKey(g)&&this.eligibleTurns(g).some(t=>t.id===this.selectedTurn)?this.selectedTurn:'';}
+ setTurn(g:number){
+  const id=this.chosenTurn(g);
+  const captain=this.roster.find(t=>t.id===id);
+  if(!captain?.captainRank||this.busy||g!==this.draft.draftGrade||this.draft.teamsLocked)return;
+  this.selectedTurn='';this.manageDraft('OVERRIDE',captain.captainRank);
+ }
+ canAdvance(g:number){
+  return !this.busy&&!this.draft.draftPaused&&!this.draft.teamsLocked&&g===this.draft.draftGrade&&g<this.draft.teamSize&&
+    this.gradeDone(g)&&this.roster.length===this.teams&&this.availableGrade(g+1)>=this.roster.length;
+ }
+ advanceHint(g:number){
+  const left=this.roster.length-this.pickedCount(g);
+  if(left)return left+' G'+g+(left===1?' pick remains':' picks remain')+' before G'+(g+1)+' can start.';
+  if(this.draft.draftPaused)return 'Resume G'+g+' before advancing.';
+  if(this.availableGrade(g+1)<this.roster.length)return 'G'+(g+1)+' needs '+(this.roster.length-this.availableGrade(g+1))+' more players.';
+  return 'Review the G'+g+' selections, then activate G'+(g+1)+'.';
+ }
+
  editId='';
  captainPhone(t:Team){return this.draft.participants.find(p=>p.id===t.playerIds[0])?.phone||'';}
  draftPlayer(id:string){return this.draft.participants.find(p=>p.id===id)?.name??id;}
  draftTeam(id:string){return this.roster.find(t=>t.id===id)?.name??id;}
  private pollDraft(){if(!this.draft.id||!this.draft.draftGrade||this.busy||this.draftPolling)return;const id=this.draft.id;this.draftPolling=true;this.http.get<EventSetup>(this.url+'/'+encodeURIComponent(id)+'/draft',this.options).pipe(captainRequestTimeout(10000)).subscribe({next:e=>{this.draftPolling=false;if(this.draft.id===id&&!this.busy&&(e.version??0)>(this.draft.version??0)){this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.cdr.detectChanges();}},error:()=>{this.draftPolling=false;}});}
  draftCommand(grade:number,paused:boolean){if(!this.draft.id||this.busy)return;
+ if(this.draft.draftGrade && grade!==this.draft.draftGrade && !this.canAdvance(grade-1))return;
  if(!this.draft.draftGrade && grade===2){
   const saved=this.events.find(e=>e.id===this.draft.id);
   if(this.extra || !saved || JSON.stringify(saved.teams)!==JSON.stringify(this.roster) || JSON.stringify(saved.participants)!==JSON.stringify(this.draft.participants)){

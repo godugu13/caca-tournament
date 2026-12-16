@@ -27,9 +27,10 @@ public class TeamEvent {
  public List<String> getLineupLocks(){return submittedOrders.stream().map(SubmittedOrder::teamId).toList();}
  private Integer overrideCaptain;
  private Integer draftGrade;
+ private boolean openDraft;
  private boolean draftPaused;
  private List<DraftPick> draftHistory=new ArrayList<>();
- public record DraftPick(int grade,String teamId,String playerId,String time) {}
+ public record DraftPick(int grade,String teamId,String playerId,String time,String randomBatch) {}
  private String pairingMode="STRICT";
  private String rankingRule="FLEXIBLE";
  private List<Participant> participants=new ArrayList<>();

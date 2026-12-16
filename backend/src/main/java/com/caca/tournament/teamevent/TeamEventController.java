@@ -45,7 +45,7 @@ public class TeamEventController {
  public record PinRequest(int round,String pin,boolean create) {}
  public record CaptainEvent(String id,String name) {}
  public record CaptainPlayer(String id,String name,Integer grade,Integer historicalRank,String style,String preference,String description,String team) {}
- public record CaptainView(String eventName,String teamName,String logo,Integer captainRank,int teamSize,List<CaptainPlayer> players,String token,Integer draftGrade,boolean draftPaused,Integer activeCaptain,List<String> rosterNames,boolean teamsLocked,String pinState,int pinRound,LineupView lineup) {}
+ public record CaptainView(String eventName,String teamName,String logo,Integer captainRank,int teamSize,List<CaptainPlayer> players,String token,Integer draftGrade,boolean draftPaused,boolean openDraft,Integer activeCaptain,List<String> rosterNames,boolean teamsLocked,String pinState,int pinRound,LineupView lineup) {}
  private TeamEvent.Participant rosterCaptain(TeamEvent e,String teamId,String captainId){
   var t=e.getTeams().stream().filter(x->x.id().equals(teamId)).findFirst().orElseThrow(()->bad("Save the team first."));
   if(!e.isCaptainDraft()||t.playerIds().isEmpty()||!Objects.equals(t.playerIds().get(0),captainId))throw bad("Save captain assignment first.");
@@ -144,7 +144,7 @@ public class TeamEventController {
   int round=pinRound(e,t);
   var credential=round==0?null:captainAccess.findById(pinKey(e,t)).orElse(null);
   String state=round==0||unlocked(sessions.get(token),round,credential)?"":credential==null?"CREATE":"ENTER";
-  return new CaptainView(e.getName(),t.name(),t.logo(),t.captainRank(),e.getTeamSize(),pool,token,e.getDraftGrade(),e.isDraftPaused(),activeCaptain(e),t.playerIds().stream().map(id->pool.stream().filter(p->Objects.equals(p.id(),id)).map(CaptainPlayer::name).findFirst().orElse("")).toList(),e.isTeamsLocked(),state,round,state.isEmpty()?lineupView(e,t):null);
+  return new CaptainView(e.getName(),t.name(),t.logo(),t.captainRank(),e.getTeamSize(),pool,token,e.getDraftGrade(),e.isDraftPaused(),e.isOpenDraft(),e.isOpenDraft()?null:activeCaptain(e),t.playerIds().stream().map(id->pool.stream().filter(p->Objects.equals(p.id(),id)).map(CaptainPlayer::name).findFirst().orElse("")).toList(),e.isTeamsLocked(),state,round,state.isEmpty()?lineupView(e,t):null);
  }
  private record Session(String eventId,String teamId,String captainId,String phone,String hash,int round,long expires) {}
  private final java.util.concurrent.ConcurrentHashMap<String,Session> sessions=new java.util.concurrent.ConcurrentHashMap<>();
@@ -218,7 +218,61 @@ public class TeamEventController {
   e.getLateCaptainTeams().add(tid);
   e.setDraftPaused(true);
  }
- public record DraftCommand(int grade,boolean paused) {}
+ public record DraftCommand(int grade,boolean paused,Boolean openDraft,Long version) {}
+ public record RandomGrade(Long version,int grade){}
+ @PostMapping("/{id}/random-grade")
+ public TeamEvent randomGrade(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody RandomGrade req){
+  var e=event(id,pin);
+  checkVersion(e,req.version());
+  validateTeams(e);
+  fillGrade(e,req.grade());
+  return persist(e);
+ }
+ private void fillGrade(TeamEvent e,int g){
+  if(!e.isCaptainDraft()||e.isTeamsLocked()||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty()
+     ||g<2||g>e.getTeamSize())throw bad("Select an unlocked draft group from G2 onwards.");
+  var teams=e.getTeams();
+  if(teams.size()<2||teams.size()!=e.getParticipants().stream().filter(p->!p.cancelled()).count()/e.getTeamSize())
+   throw bad("Save all captains before assigning players.");
+  var used=new HashSet<String>();
+  teams.forEach(t->used.addAll(t.playerIds()));
+  var pool=new ArrayList<String>();
+  for(var p:e.getParticipants())if(!p.cancelled()&&Objects.equals(g,p.grade())&&used.add(p.id()))pool.add(p.id());
+  var waiting=teams.stream().filter(t->Objects.toString(t.playerIds().get(g-1),"").isBlank()).toList();
+  if(waiting.isEmpty())throw bad("This group is already complete.");
+  if(pool.size()<waiting.size())throw bad("G"+g+" needs "+(waiting.size()-pool.size())+" more available players.");
+  Collections.shuffle(pool,new java.security.SecureRandom());
+  String batch=UUID.randomUUID().toString(),time=java.time.Instant.now().toString();
+  int i=0;
+  for(var t:waiting){
+   var slots=new ArrayList<>(t.playerIds());
+   String id=pool.get(i++);
+   slots.set(g-1,id);
+   teams.set(teams.indexOf(t),new TeamEvent.Team(t.id(),t.name(),t.logo(),slots,t.captainRank()));
+   e.getDraftHistory().add(new TeamEvent.DraftPick(g,t.id(),id,time,batch));
+  }
+  if(e.getDraftGrade()==null){e.setDraftGrade(2);e.setDraftPaused(g!=2);}
+  if(e.getDraftGrade()==g)e.setOverrideCaptain(null);
+ }
+ private void undoSelection(TeamEvent e){
+  var h=e.getDraftHistory();
+  if(h.isEmpty())throw bad("No selection to undo");
+  var last=h.get(h.size()-1);
+  do{
+   var p=h.remove(h.size()-1);
+   var t=e.getTeams().stream().filter(x->x.id().equals(p.teamId())).findFirst().orElseThrow();
+   var slots=new ArrayList<>(t.playerIds());
+   if(!Objects.equals(slots.get(p.grade()-1),p.playerId()))throw bad("Selection no longer matches roster");
+   slots.set(p.grade()-1,"");
+   e.getTeams().set(e.getTeams().indexOf(t),new TeamEvent.Team(t.id(),t.name(),t.logo(),slots,t.captainRank()));
+   if(last.randomBatch()==null||e.getDraftGrade()>=p.grade()){
+    if(!Objects.equals(e.getDraftGrade(),p.grade()))e.setOpenDraft(false);
+    e.setDraftGrade(p.grade());
+    e.setOverrideCaptain(last.randomBatch()==null&&!e.isOpenDraft()?t.captainRank():null);
+   }
+  }while(last.randomBatch()!=null&&!h.isEmpty()&&last.randomBatch().equals(h.get(h.size()-1).randomBatch()));
+  e.setDraftPaused(true);
+ }
  public record GroupChange(Long version,String playerId,int target,String swapId){}
  @PostMapping("/{id}/player-groups")
  public TeamEvent changeGroups(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody GroupChange req){
@@ -238,7 +292,7 @@ public class TeamEventController {
  }
  private void applyGroupChange(TeamEvent e,GroupChange req){
   if(!e.isCaptainDraft()||e.getDraftGrade()==null||e.isTeamsLocked()||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty()
-     ||(!e.isDraftPaused()&&activeCaptain(e)!=null))throw bad("Pause the unlocked draft before changing groups.");
+     )throw bad("Group editing requires an unlocked draft.");
   var p=movablePlayer(e,req.playerId());
   int target=req.target();
   if(target<2||target>e.getTeamSize()||target==p.grade())throw bad("Choose a different group from G2 to G"+e.getTeamSize());
@@ -253,6 +307,7 @@ public class TeamEventController {
  }
  @PostMapping("/{id}/draft") public TeamEvent draftControl(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody DraftCommand req){
   var e=event(id,pin);if(!e.isCaptainDraft()||e.isTeamsLocked()||!e.getRounds().isEmpty())throw bad("Draft unavailable");validateTeams(e);
+  if(req.version()!=null)checkVersion(e,req.version());
   int g=req.grade();if(g<2||g>e.getTeamSize())throw bad("Invalid grade");
   if(e.getTeams().size()<2||e.getTeams().size()!=e.getParticipants().stream().filter(p->!p.cancelled()).count()/e.getTeamSize())throw bad("Save all captains first");
   if(e.getDraftGrade()==null||e.getDraftGrade()!=g){if(e.getDraftGrade()!=null&&activeCaptain(e)!=null)throw bad("Complete active grade first");
@@ -260,27 +315,59 @@ public class TeamEventController {
    if(g!=(e.getDraftGrade()==null?2:e.getDraftGrade()+1))throw bad("Activate grades in sequence");
    var assigned=new HashSet<String>();e.getTeams().forEach(t->assigned.addAll(t.playerIds()));
    long available=e.getParticipants().stream().filter(p->!p.cancelled()&&Objects.equals(p.grade(),g)&&!assigned.contains(p.id())).count();
-   if(available<e.getTeams().size())throw bad("G"+g+" requires "+e.getTeams().size()+" available players; only "+available+" available. Missing "+(e.getTeams().size()-available)+".");
+   long needed=e.getTeams().stream().filter(t->Objects.toString(t.playerIds().get(g-1),"").isBlank()).count();
+   if(available<needed)throw bad("G"+g+" needs "+(needed-available)+" more available players.");
   e.setOverrideCaptain(null);
-  }e.setDraftGrade(g);e.setDraftPaused(req.paused());return persist(e);
+  e.setOpenDraft(false);
+  }
+  if(req.openDraft()!=null){
+   e.setOpenDraft(req.openDraft());
+   e.setOverrideCaptain(null);
+  }
+  e.setDraftGrade(g);e.setDraftPaused(req.paused());return persist(e);
  }
  @GetMapping("/{id}/captain/draft") public CaptainView captainState(@PathVariable String id,@RequestHeader("X-Captain-Token") String token){var e=events.findById(id).orElseThrow();return captainView(e,sessionTeam(e,token),token);}
  @PostMapping("/{id}/captain/logout") public void captainLogout(@PathVariable String id,@RequestHeader("X-Captain-Token") String token){sessions.remove(token);}
  public record DraftAdmin(Long version,String action,Integer captainRank) {}
  @PostMapping("/{id}/draft-admin") public TeamEvent draftAdmin(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody DraftAdmin req){
   var e=event(id,pin);checkVersion(e,req.version());if(!e.isCaptainDraft()||e.isTeamsLocked()||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())throw bad("Draft management unavailable");validateTeams(e);
-  if("LOCK".equals(req.action())){if(e.getTeams().size()<2||e.getTeams().size()!=e.getParticipants().stream().filter(p->!p.cancelled()).count()/e.getTeamSize()||e.getTeams().stream().anyMatch(t->t.playerIds().stream().anyMatch(x->x==null||x.isBlank())))throw bad("Complete every team before locking");e.setTeamsLocked(true);e.setDraftPaused(false);e.setOverrideCaptain(null);}
-  else if("OVERRIDE".equals(req.action())){Integer g=e.getDraftGrade();if(g==null||req.captainRank()==null||e.getTeams().stream().noneMatch(t->Objects.equals(t.captainRank(),req.captainRank())&&(t.playerIds().get(g-1)==null||t.playerIds().get(g-1).isBlank())))throw bad("Choose a captain still waiting for this grade");e.setOverrideCaptain(req.captainRank());}
-  else if("UNDO".equals(req.action())){var h=e.getDraftHistory();if(h.isEmpty())throw bad("No selection to undo");var p=h.get(h.size()-1);var t=e.getTeams().stream().filter(x->x.id().equals(p.teamId())).findFirst().orElseThrow();var ids=new ArrayList<>(t.playerIds());if(!Objects.equals(ids.get(p.grade()-1),p.playerId()))throw bad("Selection no longer matches roster");ids.set(p.grade()-1,"");e.getTeams().set(e.getTeams().indexOf(t),new TeamEvent.Team(t.id(),t.name(),t.logo(),ids,t.captainRank()));h.remove(h.size()-1);e.setDraftGrade(p.grade());e.setOverrideCaptain(t.captainRank());e.setDraftPaused(true);}
+  if("LOCK".equals(req.action())){if(e.getTeams().size()<2||e.getTeams().size()!=e.getParticipants().stream().filter(p->!p.cancelled()).count()/e.getTeamSize()||e.getTeams().stream().anyMatch(t->t.playerIds().stream().anyMatch(x->x==null||x.isBlank())))throw bad("Complete every team before locking");e.setOpenDraft(false);e.setTeamsLocked(true);e.setDraftPaused(false);e.setOverrideCaptain(null);}
+  else if("OVERRIDE".equals(req.action())){if(e.isOpenDraft())throw bad("Switch to turns first.");Integer g=e.getDraftGrade();if(g==null||req.captainRank()==null||e.getTeams().stream().noneMatch(t->Objects.equals(t.captainRank(),req.captainRank())&&(t.playerIds().get(g-1)==null||t.playerIds().get(g-1).isBlank())))throw bad("Choose a captain still waiting for this grade");e.setOverrideCaptain(req.captainRank());}
+  else if("UNDO".equals(req.action()))undoSelection(e);
   else throw bad("Unknown draft action");return persist(e);
  }
  public record PickRequest(String playerId,int grade) {}
  @PostMapping("/{id}/captain/pick") public CaptainView pick(@PathVariable String id,@RequestHeader("X-Captain-Token") String token,@RequestBody PickRequest req){
-  var e=events.findById(id).orElseThrow();var t=sessionTeam(e,token);int g=req.grade();
-  if(!e.isCaptainDraft()||!e.getRounds().isEmpty()||e.isDraftPaused()||!Objects.equals(e.getDraftGrade(),g)||!Objects.equals(activeCaptain(e),t.captainRank()))throw bad("Not your turn");
-  if(e.getParticipants().stream().noneMatch(p->!p.cancelled()&&Objects.equals(p.grade(),g)&&p.id().equals(req.playerId()))||e.getTeams().stream().anyMatch(x->x.playerIds().contains(req.playerId())))throw bad("Player unavailable");
-  var ids=new ArrayList<>(t.playerIds());ids.set(g-1,req.playerId());var updated=new TeamEvent.Team(t.id(),t.name(),t.logo(),ids,t.captainRank());e.getTeams().set(e.getTeams().indexOf(t),updated);
-  e.setOverrideCaptain(null);e.getDraftHistory().add(new TeamEvent.DraftPick(g,t.id(),req.playerId(),java.time.Instant.now().toString()));persist(e);return captainView(e,updated,token);
+  // MongoDB versions serialize successful picks across all server instances.
+  // Recheck eligibility on fresh data after a concurrent write.
+  for(int attempt=0;attempt<24;attempt++){
+   var e=events.findById(id).orElseThrow();
+   var team=sessionTeam(e,token);
+   var updated=claim(e,team,req);
+   try{events.save(e);}
+   catch(OptimisticLockingFailureException conflict){continue;}
+   return captainView(e,updated,token);
+  }
+  throw new ResponseStatusException(HttpStatus.CONFLICT,"Draft is busy. Check your roster and try again.");
+ }
+ private TeamEvent.Team claim(TeamEvent e,TeamEvent.Team t,PickRequest req){
+  int g=req.grade();
+  if(!e.isCaptainDraft()||e.isTeamsLocked()||!e.getRounds().isEmpty()||e.isDraftPaused()
+     ||g<2||g>e.getTeamSize()||!Objects.equals(e.getDraftGrade(),g))
+   throw bad("This group is not open. Check the current draft status.");
+  if(!Objects.toString(t.playerIds().get(g-1),"").isBlank())
+   throw bad("Your team already has a player in G"+g+".");
+  if(!e.isOpenDraft()&&!Objects.equals(activeCaptain(e),t.captainRank()))throw bad("Please wait for your turn.");
+  if(req.playerId()==null||e.getParticipants().stream().noneMatch(p->!p.cancelled()&&Objects.equals(p.grade(),g)&&p.id().equals(req.playerId()))
+     ||e.getTeams().stream().anyMatch(x->x.playerIds().contains(req.playerId())))
+   throw new ResponseStatusException(HttpStatus.CONFLICT,"Player no longer available. Choose another player.");
+  var ids=new ArrayList<>(t.playerIds());
+  ids.set(g-1,req.playerId());
+  var updated=new TeamEvent.Team(t.id(),t.name(),t.logo(),ids,t.captainRank());
+  e.getTeams().set(e.getTeams().indexOf(t),updated);
+  e.setOverrideCaptain(null);
+  e.getDraftHistory().add(new TeamEvent.DraftPick(g,t.id(),req.playerId(),java.time.Instant.now().toString(),null));
+  return updated;
  }
  @GetMapping("/sources") public List<Tournament> sources(@RequestHeader("X-Admin-Pin") String pin){return tournaments.findAll().stream().filter(t->allowed(pin,t)).filter(t->!teamAdmin(pin)||"OPEN".equalsIgnoreCase(t.getStatus())).toList();}
  @GetMapping public List<TeamEvent> list(@RequestHeader("X-Admin-Pin") String pin){Set<String> ids=new HashSet<>();tournaments.findAll().stream().filter(t->allowed(pin,t)).forEach(t->ids.add(t.getId()));return events.findAll().stream().filter(e->independent(e)?canManageRoster(e,pin):ids.contains(e.getSourceTournamentId())).toList();}
@@ -335,8 +422,8 @@ public class TeamEventController {
    var linked=source(e.getSourceTournamentId(),pin);
    if(teamAdmin(pin)&&!"OPEN".equalsIgnoreCase(linked.getStatus()))throw bad("Select an open registration source");
   }
-  e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(null);e.setVersion(null);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);return events.save(e);}
- @PutMapping("/{id}") public TeamEvent update(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){TeamEvent old=event(id,pin);e.setRosterOwnerHash(old.getRosterOwnerHash());if(old.getDraftGrade()!=null)throw bad("Setup locked during draft");if(!Objects.equals(old.getSourceTournamentId(),e.getSourceTournamentId()))throw bad("Registration source cannot change after creation");if(!Objects.equals(old.getVersion(),e.getVersion()))throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");if(old.getRounds()!=null&&!old.getRounds().isEmpty())throw bad("Event setup locked after round generation");e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(id);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);try{return events.save(e);}catch(OptimisticLockingFailureException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");}}
+  e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(null);e.setVersion(null);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setOpenDraft(false);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);return events.save(e);}
+ @PutMapping("/{id}") public TeamEvent update(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){TeamEvent old=event(id,pin);e.setRosterOwnerHash(old.getRosterOwnerHash());if(old.getDraftGrade()!=null)throw bad("Setup locked during draft");if(!Objects.equals(old.getSourceTournamentId(),e.getSourceTournamentId()))throw bad("Registration source cannot change after creation");if(!Objects.equals(old.getVersion(),e.getVersion()))throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");if(old.getRounds()!=null&&!old.getRounds().isEmpty())throw bad("Event setup locked after round generation");e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(id);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setOpenDraft(false);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);try{return events.save(e);}catch(OptimisticLockingFailureException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");}}
  @PostMapping("/{id}/rounds") public TeamEvent generate(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody Long version){
  TeamEvent e=event(id,pin);checkVersion(e,version);validateTeams(e);
  if(e.getRounds()==null)e.setRounds(new ArrayList<>());

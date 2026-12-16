@@ -11,9 +11,33 @@ interface Match {type:string;a:string[];b:string[];venue:number;wave:number;scor
 interface Round {number:number;encounters:{a:string;b:string|null;matches:Match[]}[];}
 interface DraftRow {row:number;name:string;grade:string;team:string;priority:string;rank:string;phone:string;}
 interface DraftSheet {rows:DraftRow[];registrations:Participant[];}
-interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCaptain?:number; draftGrade?:number; draftPaused?:boolean; draftHistory?:{grade:number;teamId:string;playerId:string;time:string}[]; captainDraft?:boolean; id?:string; version?:number; sourceTournamentId:string; name:string; date:string; teamSize:number; srrRounds:number; knockoutRounds:number; singles:number; doubles:number; boards:number; duration:number; rankingRule:string; pairingMode?:string; participants:Participant[]; teams?:Team[]; rounds?:Round[]; knockouts?:Round[]; seeds?:string[]; }
+interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; openDraft?:boolean;overrideCaptain?:number; draftGrade?:number; draftPaused?:boolean; draftHistory?:{grade:number;teamId:string;playerId:string;time:string;randomBatch?:string}[]; captainDraft?:boolean; id?:string; version?:number; sourceTournamentId:string; name:string; date:string; teamSize:number; srrRounds:number; knockoutRounds:number; singles:number; doubles:number; boards:number; duration:number; rankingRule:string; pairingMode?:string; participants:Participant[]; teams?:Team[]; rounds?:Round[]; knockouts?:Round[]; seeds?:string[]; }
 @Component({standalone:true,imports:[CommonModule,FormsModule],template:`
-<section class="te"><h1>Team Event <small>30.8Tj</small></h1><p>Event setup, participant pool & team formation</p>
+<ng-template #groupEditor let-place><ng-container *ngIf="!started && !draft.teamsLocked && draft.teamSize>2 && movable.length">
+
+<button *ngIf="editorPlace!==place" (click)="closeGroups();editorPlace=place;groupNotice='';teamError=''">Edit player groups</button>
+<div class="group-edit" *ngIf="editorPlace===place">
+<p>Move or swap unassigned players. Existing picks stay in place.</p>
+<p class="problem" *ngIf="(moveId && !moving) || (exchange && !validMove && !busy)">A selection is no longer available. Choose again.</p>
+<div class="fields">
+<label>Unassigned player<select [ngModel]="moveId" (ngModelChange)="moveId=$event;destination=0;exchange=''">
+<option value="">Choose player</option><option *ngFor="let p of movable" [value]="p.id">G{{p.grade}} · {{p.name}}</option></select></label>
+<label>Move to<select [ngModel]="destination" (ngModelChange)="destination=$event;exchange=''" [disabled]="!moving">
+<option [ngValue]="0">Choose group</option><option *ngFor="let g of destinations" [ngValue]="g">G{{g}} ({{gradeCount(g)}} players)</option></select></label>
+<label>Swap with<select [(ngModel)]="exchange" [disabled]="!destination">
+<option value="">Move only</option><option *ngFor="let p of partners" [value]="p.id">{{p.name}}</option></select></label>
+</div>
+<ng-container *ngIf="moving as p">
+<p *ngIf="destination">After change · G{{p.grade}} ({{gradeCount(p.grade || 0)-(exchange?0:1)}}) · G{{destination}} ({{gradeCount(destination)+(exchange?0:1)}})</p>
+<p *ngIf="destination && shortGroup" class="problem">G{{p.grade}} needs a replacement. {{draft.draftGrade?'Choose a swap player.':'Swap players or refill the group before drafting.'}}</p>
+</ng-container>
+<div class="draft-actions"><button [disabled]="!validMove" (click)="applyGroup()">{{exchange?'Swap players':'Move player'}}</button>
+<button (click)="closeGroups()">Cancel</button></div>
+<p class="problem" role="alert" *ngIf="teamError">{{teamError}}</p>
+</div></ng-container>
+<p role="status" *ngIf="groupNotice">{{groupNotice}}</p>
+</ng-template>
+<section class="te"><h1>Team Event <small>30.8Tl</small></h1><p>Event setup, participant pool & team formation</p>
 <div *ngIf="message" [class.problem]="messageError" role="status" class="notice">{{message}}</div>
 <div class="panel"><button (click)="newEvent()" [disabled]="busy">New Team Event</button> <button (click)="load()" [disabled]="busy">Refresh</button>
 <label>Continue existing event<select [ngModel]="draft.id || ''" (ngModelChange)="open($event)" [disabled]="busy"><option value="">New event</option><option *ngFor="let e of events" [value]="e.id">{{e.name}} — {{e.date}}</option></select></label></div>
@@ -138,27 +162,7 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCapt
 <ng-container *ngIf="!started"><label *ngFor="let id of visibleSlots(t); let ri=index; trackBy:trackRank">{{ri===0?'Rank 1 — Captain':'Rank '+(ri+1)}}<select [ngModel]="id" (ngModelChange)="assign(t,ri,$event)" [disabled]="busy"><option value="">Select player</option><option *ngFor="let p of available(id,ri)" [value]="p.id">{{p.name}}{{p.grade ? " · G"+p.grade : ""}}{{p.historicalRank ? " · Rank "+p.historicalRank : ""}}</option></select></label>
 <p>{{assignedCount(t)}} / {{draft.teamSize}} assigned</p><button (click)="removeTeam(t)" [disabled]="busy">Remove team</button></ng-container></ng-template></article></div>
 <h3>Unassigned / reserve players</h3>
-<ng-container *ngIf="!started && !draft.teamsLocked && draft.teamSize>2 && movable.length">
-<p *ngIf="groupBusy">Pause G{{draft.draftGrade}} in Live Draft to edit player groups.</p>
-<button *ngIf="!groupBusy && !editingGroups" (click)="editingGroups=true;groupNotice=''">Edit player groups</button>
-<div class="group-edit" *ngIf="editingGroups && !groupBusy">
-<div class="fields">
-<label>Unassigned player<select [ngModel]="moveId" (ngModelChange)="moveId=$event;destination=0;exchange=''">
-<option value="">Choose player</option><option *ngFor="let p of movable" [value]="p.id">G{{p.grade}} · {{p.name}}</option></select></label>
-<label>Move to<select [ngModel]="destination" (ngModelChange)="destination=$event;exchange=''" [disabled]="!moving">
-<option [ngValue]="0">Choose group</option><option *ngFor="let g of destinations" [ngValue]="g">G{{g}} ({{gradeCount(g)}} players)</option></select></label>
-<label>Swap with<select [(ngModel)]="exchange" [disabled]="!destination">
-<option value="">Move only</option><option *ngFor="let p of partners" [value]="p.id">{{p.name}}</option></select></label>
-</div>
-<ng-container *ngIf="moving as p">
-<p *ngIf="destination">After change · G{{p.grade}} ({{gradeCount(p.grade || 0)-(exchange?0:1)}}) · G{{destination}} ({{gradeCount(destination)+(exchange?0:1)}})</p>
-<p *ngIf="destination && shortGroup" class="problem">G{{p.grade}} needs a replacement. {{draft.draftGrade?'Choose a swap player.':'Swap players or refill the group before drafting.'}}</p>
-</ng-container>
-<div class="draft-actions"><button [disabled]="!validMove" (click)="applyGroup()">{{exchange?'Swap players':'Move player'}}</button>
-<button (click)="closeGroups()">Cancel</button></div>
-<p class="problem" role="alert" *ngIf="teamError">{{teamError}}</p>
-</div></ng-container>
-<p role="status" *ngIf="groupNotice">{{groupNotice}}</p>
+<ng-container *ngTemplateOutlet="groupEditor; context: {$implicit:'setup'}"></ng-container>
 <p *ngIf="!unassigned.length">All active players assigned.</p><div class="pool-scroll" *ngIf="unassigned.length">
 <table class="grade-pool" aria-label="Unassigned players by grade" *ngIf="gradeColumns as groups"><thead><tr>
 <th scope="col" *ngFor="let group of groups">{{group.label}} ({{group.players.length}})</th></tr></thead>
@@ -166,10 +170,23 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCapt
 <p *ngIf="draft.captainDraft && !draft.draftGrade">Click Save Team Event after edits. Confirm each captain has a unique roster phone. Captains can open the draft with that number.</p><p *ngIf="!ready && !draft.captainDraft">Complete all teams and resolve duplicate names before SRR readiness.</p><p *ngIf="ready && !draft.captainDraft">Team formation complete. Save before generating rounds.</p></fieldset></div>
 <div class="panel live-draft" *ngIf="draft.id && draft.captainDraft">
 <h2>Live Draft</h2>
+<section class="group-edit" *ngIf="!started && !draft.teamsLocked">
+<h3>Random assignment</h3>
+<p>Fill empty spots only. Existing picks stay in place. Numbers show open spots.</p>
+<p *ngIf="!draft.draftGrade">Assigning a later group first opens the draft with G2 paused.</p>
+<div class="draft-actions">
+<button *ngFor="let n of grades.slice(1)" [disabled]="busy || gradeDone(n) || roster.length<2 || availableGrade(n)<remainingGrade(n)" (click)="randomAssign(n)">{{gradeDone(n)?'G'+n+' complete':'Random G'+n+' ('+remainingGrade(n)+')'}}</button>
+</div>
+<ng-container *ngFor="let n of grades.slice(1)"><p class="problem" *ngIf="availableGrade(n)<remainingGrade(n)">G{{n}} needs {{remainingGrade(n)-availableGrade(n)}} more players.</p></ng-container>
+<p role="status" *ngIf="randomNotice">{{randomNotice}}</p>
+<div *ngIf="draft.draftGrade" style="margin-top:12px"><ng-container *ngTemplateOutlet="groupEditor; context: {$implicit:'live'}"></ng-container></div>
+</section>
 <p *ngIf="draftError" role="alert" class="draft-error">{{draftError}}</p>
 <div *ngIf="!draft.draftGrade">
 <p>Save the captain roster first. Captains join using their phone number. G2 starts with the highest captain number.</p>
-<button class="draft-start" (click)="draftCommand(2,false)" [disabled]="busy">Start G2 draft</button>
+<div class="draft-actions"><button class="draft-start" (click)="draftCommand(2,false)" [disabled]="busy">Start G2 in turns</button>
+<button (click)="draftCommand(2,false,true)" [disabled]="busy">Open G2 to all captains</button></div>
+<p>Open picks go to the first captain whose selection is saved. Each team gets one player per group.</p>
 </div>
 <ng-container *ngIf="draft.draftGrade as g">
 <div *ngIf="!draft.teamsLocked" class="draft-desk">
@@ -177,14 +194,17 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCapt
 <div><strong>G{{g}} · {{draft.draftPaused?'Paused':gradeDone(g)?'Complete':'In progress'}}</strong>
 <div class="pick-count">{{pickedCount(g)}} of {{roster.length}} picks complete</div></div>
 <div class="draft-actions">
+<button *ngIf="!gradeDone(g)" (click)="draftCommand(g,draft.openDraft ? !!draft.draftPaused : false,!draft.openDraft)" [disabled]="busy">{{draft.openDraft?'Switch to turns':'Open G'+g+' to all captains'}}</button>
 <button *ngIf="!gradeDone(g) || draft.draftPaused" (click)="draftCommand(g,!draft.draftPaused)" [disabled]="busy">{{draft.draftPaused?'Resume':'Pause'}} G{{g}}</button>
-<button *ngIf="g<draft.teamSize" (click)="draftCommand(g+1,false)" [disabled]="!canAdvance(g)" aria-describedby="grade-hint">Activate G{{g+1}}</button>
+<button *ngIf="g<draft.teamSize" (click)="draftCommand(g+1,false)" [disabled]="!canAdvance(g)" aria-describedby="grade-hint">{{gradeDone(g+1)?'Review':'Start turns for'}} G{{g+1}}</button>
+<button *ngIf="g<draft.teamSize && gradeDone(g) && !gradeDone(g+1)" [disabled]="!canAdvance(g)" (click)="draftCommand(g+1,false,true)">Open G{{g+1}} to all captains</button>
 </div></div>
+<div class="turn-focus" *ngIf="draft.openDraft && !gradeDone(g)" role="status"><strong>G{{g}} · {{draft.draftPaused?'Open draft paused':'Open to all captains'}}</strong>One pick per team. First saved pick wins.</div>
 <div class="turn-focus" *ngIf="turnTeam as current" role="status">
 <span>Current captain</span><strong>C{{current.captainRank}} · {{draftPlayer(current.playerIds[0])}}</strong><span>{{current.name}}</span>
 </div>
 <p class="draft-hint" id="grade-hint" *ngIf="g<draft.teamSize">{{advanceHint(g)}}</p>
-<details *ngIf="!gradeDone(g) && eligibleTurns(g).length">
+<details *ngIf="!draft.openDraft && !gradeDone(g) && eligibleTurns(g).length">
 <summary>Override current turn</summary>
 <p>Give one pick to another waiting captain. Normal order resumes after that pick.</p>
 <div class="draft-actions override-row">
@@ -208,15 +228,15 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; overrideCapt
 <h3>G{{g}} selections</h3>
 <article class="draft-team" *ngFor="let t of roster" [class.on-turn]="!draft.teamsLocked && turnTeam===t">
 <div><strong>C{{t.captainRank}} · {{draftPlayer(t.playerIds[0])}}</strong> · {{t.name}}<small>Ph# {{captainPhone(t)}} · {{assignedCount(t)}} / {{draft.teamSize}} assigned</small></div>
-<span>{{t.playerIds[g-1]?draftPlayer(t.playerIds[g-1]):turnTeam===t?'Current turn':'Waiting'}}</span></article>
+<span>{{t.playerIds[g-1]?draftPlayer(t.playerIds[g-1]):draft.openDraft && !draft.draftPaused?'Can pick':turnTeam===t?'Current turn':'Waiting'}}</span></article>
 <div class="draft-row finalize" *ngIf="g===draft.teamSize && !draft.teamsLocked">
 <div><strong>Final roster review</strong><div>{{completeTeams}} of {{roster.length}} teams complete</div></div>
 <button [disabled]="busy || draft.draftPaused || !gradeDone(g) || completeTeams!==teams || roster.length!==teams" (click)="manageDraft('LOCK')">Lock final teams</button>
 </div>
 <div class="draft-row history-title"><h3>Selection history</h3>
-<button *ngIf="!draft.teamsLocked && draft.draftHistory?.length" [disabled]="busy" (click)="manageDraft('UNDO')">Undo last pick</button></div>
+<button *ngIf="!draft.teamsLocked && draft.draftHistory?.length" [disabled]="busy" (click)="manageDraft('UNDO')">{{lastRandom?'Undo random assignment':'Undo last pick'}}</button></div>
 <p *ngIf="!draft.draftHistory?.length">No picks yet.</p>
-<p *ngFor="let h of recentPicks">{{h.time | date:'shortTime'}} · G{{h.grade}} · {{draftTeam(h.teamId)}} · {{draftPlayer(h.playerId)}}</p>
+<p *ngFor="let h of recentPicks">{{h.time | date:'shortTime'}}{{h.randomBatch?' · Random':''}} · G{{h.grade}} · {{draftTeam(h.teamId)}} · {{draftPlayer(h.playerId)}}</p>
 </ng-container>
 </div><button *ngIf="!draft.draftGrade && !started" class="primary" (click)="save()" [disabled]="busy || !validTeams || !validLineup || !draft.name.trim() || !draft.date || (!draft.sourceTournamentId && !draft.participants.length)">{{busy?'Please wait…':'Save Team Event'}}</button></div></section>`,styles:[`.draft-error,.problem,.notice.problem{color:#b42318;font-weight:400;background:transparent;padding:0} .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.setup{display:flex;flex-direction:column}.setup.reverse>.panel:nth-child(1){order:3}.setup.reverse>.panel:nth-child(2){order:2}.setup.reverse>.panel:nth-child(3){order:1}.setup.reverse>button{display:none}.execution{box-shadow:0 4px 18px #16354c12}.encounter{margin:10px 0}.encounter h4{display:flex;align-items:center;gap:8px}.encounter img,.pair img{width:30px;height:30px;object-fit:contain}.bracket{display:flex;gap:24px;overflow:auto}.column{min-width:210px;display:flex;flex-direction:column;justify-content:space-around;gap:12px}.pair{display:flex;flex-direction:column;gap:8px;text-align:left;background:#f0f7fb;position:relative}.pair span{display:flex;align-items:center;gap:5px}.winner{font-weight:bold;color:#187644}  fieldset{border:0;padding:0;margin:0;min-width:0} table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.teamgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:14px}.teamcard{border:1px solid #c7dbe7;border-radius:10px;padding:12px}.teamcard header{display:flex;align-items:center;gap:12px;background:#006b91;color:white;padding:12px;border-radius:8px}.teamcard img,.initials{width:56px;height:56px;object-fit:contain;background:white;color:#006b91;border-radius:8px}.initials{display:grid;place-items:center;font-weight:bold} .te{max-width:1100px;margin:auto;padding:12px;color:#16354c}.panel{border:1px solid #c7dbe7;border-radius:12px;padding:16px;margin:12px 0;background:#fff}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}label{display:flex;flex-direction:column;gap:5px;margin:8px 0}input,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #a7bdce;border-radius:6px;color:#16354c;background:white}button{padding:8px 12px;border:1px solid #00749b;border-radius:6px;background:white;color:#005c80;cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:#006b91;color:white}.stats{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.stats div{flex:1;min-width:100px;background:#edf6fa;padding:12px;border-radius:8px}.stats b{display:block;font-size:24px}.person{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e2e8ee;padding:8px 0}.person small{display:block;color:#52697b}.notice{padding:12px;background:#edf6fa;border-radius:8px}
 .draft-desk{border:1px solid #cbdde7;border-radius:10px;padding:15px;margin:12px 0}
@@ -300,7 +320,7 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  private get url(){return this.config.apiBaseUrl()+'/team-events';} private get options(){return {headers:new HttpHeaders({'X-Admin-Pin':this.admin.currentPin()})};}
  blank():EventSetup{return {sourceTournamentId:'',name:'',date:'2027-01-16',teamSize:5,srrRounds:5,knockoutRounds:3,singles:1,doubles:2,boards:12,duration:35,rankingRule:'FLEXIBLE',participants:[],teams:[]};}
  power(n:number){return 2**n;} ngOnInit(){this.load();this.draftTimer=setInterval(()=>this.pollDraft(),2000);} ngOnDestroy(){clearInterval(this.draftTimer);}
- manageDraft(action:string,captainRank?:number){if(action!=='OVERRIDE'&&!confirm(action==='LOCK'?'Lock all final rosters?':'Undo the most recent selection and pause drafting?'))return;this.execute('draft-admin',{version:this.draft.version,action,captainRank});}
+ manageDraft(action:string,captainRank?:number){this.randomNotice='';if(action!=='OVERRIDE'&&!confirm(action==='LOCK'?'Lock all final rosters?':this.lastRandom?'Undo the entire last random assignment and pause drafting?':'Undo the most recent selection and pause drafting?'))return;this.execute('draft-admin',{version:this.draft.version,action,captainRank});}
  draftError=""; availableGrade(g:number){return this.unassigned.filter(p=>p.grade===g).length;} remainingGrade(g:number){return Math.max(0,this.teams-this.roster.filter(t=>!!t.playerIds[g-1]).length);}
  private draftTimer:any; private draftPolling=false;
  private selectedTurn='';private turnContext='';
@@ -309,7 +329,7 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  get recentPicks(){return [...(this.draft.draftHistory||[])].reverse();}
  get turnTeam(){
   const g=this.draft.draftGrade;
-  if(!g||this.draft.teamsLocked)return undefined;
+  if(!g||this.draft.teamsLocked||this.draft.openDraft)return undefined;
   const waiting=this.roster.filter(t=>!t.playerIds[g-1]&&t.captainRank);
   return waiting.find(t=>t.captainRank===this.draft.overrideCaptain)||
     waiting.sort((a,b)=>g%2===0?b.captainRank!-a.captainRank!:a.captainRank!-b.captainRank!)[0];
@@ -329,13 +349,14 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  }
  canAdvance(g:number){
   return !this.busy&&!this.draft.draftPaused&&!this.draft.teamsLocked&&g===this.draft.draftGrade&&g<this.draft.teamSize&&
-    this.gradeDone(g)&&this.roster.length===this.teams&&this.availableGrade(g+1)>=this.roster.length;
+    this.gradeDone(g)&&this.roster.length===this.teams&&this.availableGrade(g+1)>=this.roster.length-this.pickedCount(g+1);
  }
  advanceHint(g:number){
   const left=this.roster.length-this.pickedCount(g);
   if(left)return left+' G'+g+(left===1?' pick remains':' picks remain')+' before G'+(g+1)+' can start.';
   if(this.draft.draftPaused)return 'Resume G'+g+' before advancing.';
-  if(this.availableGrade(g+1)<this.roster.length)return 'G'+(g+1)+' needs '+(this.roster.length-this.availableGrade(g+1))+' more players.';
+  if(this.gradeDone(g+1))return 'G'+(g+1)+' is already filled. Open it to review the selections.';
+  if(this.availableGrade(g+1)<this.roster.length-this.pickedCount(g+1))return 'G'+(g+1)+' needs '+(this.roster.length-this.pickedCount(g+1)-this.availableGrade(g+1))+' more players.';
   return 'Review the G'+g+' selections, then activate G'+(g+1)+'.';
  }
 
@@ -344,7 +365,7 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  draftPlayer(id:string){return this.draft.participants.find(p=>p.id===id)?.name??id;}
  draftTeam(id:string){return this.roster.find(t=>t.id===id)?.name??id;}
  private pollDraft(){if(!this.draft.id||!this.draft.draftGrade||this.busy||this.draftPolling)return;const id=this.draft.id;this.draftPolling=true;this.http.get<EventSetup>(this.url+'/'+encodeURIComponent(id)+'/draft',this.options).pipe(captainRequestTimeout(10000)).subscribe({next:e=>{this.draftPolling=false;if(this.draft.id===id&&!this.busy&&(e.version??0)>(this.draft.version??0)){this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.cdr.detectChanges();}},error:()=>{this.draftPolling=false;}});}
- draftCommand(grade:number,paused:boolean){if(!this.draft.id||this.busy)return;
+ draftCommand(grade:number,paused:boolean,openDraft?:boolean){if(!this.draft.id||this.busy)return;
  if(this.draft.draftGrade && grade!==this.draft.draftGrade && !this.canAdvance(grade-1))return;
  if(!this.draft.draftGrade && grade===2){
   const saved=this.events.find(e=>e.id===this.draft.id);
@@ -352,8 +373,8 @@ export class TeamEventComponent implements OnInit, OnDestroy {
    this.draftError='Finish or cancel Add Team and click Save Team Event before starting G2.';return;
   }
  }
- if(!this.draft.draftGrade&&grade===2&&!confirm('Start G2? Captains can join with their roster phone at any time.'))return;
- this.draftError="";this.busy=true;this.http.post<EventSetup>(this.url+'/'+encodeURIComponent(this.draft.id)+'/draft',{grade,paused},this.options).pipe(captainRequestTimeout(20000)).subscribe({next:e=>{this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.busy=false;this.message='Draft updated.';this.cdr.detectChanges();},error:e=>{this.draftError=e.error?.message || (e.name==='TimeoutError'?'Draft request timed out.':'Unable to update draft. Check connection and try again.');this.fail(e);}});}
+ if(!openDraft&&!this.draft.draftGrade&&grade===2&&!confirm('Start G2? Captains can join with their roster phone at any time.'))return;
+ this.draftError="";this.busy=true;this.http.post<EventSetup>(this.url+'/'+encodeURIComponent(this.draft.id)+'/draft',{grade,paused,openDraft,version:this.draft.version},this.options).pipe(captainRequestTimeout(20000)).subscribe({next:e=>{this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.busy=false;this.message='Draft updated.';this.cdr.detectChanges();},error:e=>{this.draftError=e.error?.message || (e.name==='TimeoutError'?'Draft request timed out.':'Unable to update draft. Check connection and try again.');this.fail(e);}});}
  get active(){return this.draft.participants.filter(p=>!p.cancelled).length;} get teams(){return this.draft.teamSize>0?Math.floor(this.active/this.draft.teamSize):0;} get reserves(){return this.draft.teamSize>0?this.active%this.draft.teamSize:0;} get matches(){return Math.floor(this.teams/2)*(this.draft.singles+this.draft.doubles)*this.draft.srrRounds;} get validLineup(){return this.draft.teamSize>=2&&this.draft.singles>=0&&this.draft.doubles>=0&&this.draft.singles+2*this.draft.doubles===this.draft.teamSize;}
  get messageError(){return !!this.message&&!/saved successfully|eligible registrations found|reset authorized|draft updated|link copied|logo ready|draft prepared/i.test(this.message);}
  private fail(e:any){this.busy=false;this.message=e.status===403?'Access denied. Use an authorized tournament PIN.':e.status===409?'Event changed elsewhere. Refresh before editing.':(e.error?.message || 'Unable to save or load the event. Please retry.');this.cdr.detectChanges();}
@@ -451,7 +472,7 @@ export class TeamEventComponent implements OnInit, OnDestroy {
   this.preview=null;this.playersOpen=false;this.teamsOpen=true;this.candidates=[];
   this.message='Draft prepared. Save Team Event, then share the Captain Portal link before activating G2.';
  }
- newEvent(){this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';this.draft=this.blank();this.configOpen=this.playersOpen=this.teamsOpen=true;this.selectedRound=0;this.selectedKO=false;this.candidates=[];this.message='';} open(id:string){this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';const e=this.events.find(x=>x.id===id);if(e){this.draft=structuredClone(e);this.draft.teams??=[];this.candidates=[];this.message='';this.latest();}else this.newEvent();}
+ newEvent(){this.randomNotice='';this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';this.draft=this.blank();this.configOpen=this.playersOpen=this.teamsOpen=true;this.selectedRound=0;this.selectedKO=false;this.candidates=[];this.message='';} open(id:string){this.randomNotice='';this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';const e=this.events.find(x=>x.id===id);if(e){this.draft=structuredClone(e);this.draft.teams??=[];this.candidates=[];this.message='';this.latest();}else this.newEvent();}
  sourceChanged(source:string){this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';
   if(this.draft.id||this.busy)return;
   if((this.preview||this.draft.participants.length||this.roster.length)&&!confirm('Switch roster source and clear unsaved players, teams and preview?')){
@@ -531,17 +552,27 @@ export class TeamEventComponent implements OnInit, OnDestroy {
   this.roster.push({id:uid(),name,logo:'',playerIds:ids,captainRank:this.captainRanks.find(rank=>!this.roster.some(t=>t.captainRank===rank))});
   this.extra=null;this.teamNotice='Team added to setup. Click Save Team Event to keep it.';
  }
- editingGroups=false;
+ editorPlace='';
  moveId='';destination=0;exchange='';groupNotice='';
- get groupBusy(){const g=this.draft.draftGrade;return !!g && !this.draft.draftPaused && !this.gradeDone(g);}
+ randomNotice='';
+ get lastRandom(){return !!this.recentPicks[0]?.randomBatch;}
+ randomAssign(g:number){
+  if(!this.draft.id||this.busy||this.started||this.draft.teamsLocked||this.gradeDone(g))return;
+  const saved=this.events.find(e=>e.id===this.draft.id);
+  this.randomNotice=this.draftError='';
+  if(this.extra||!saved||(!this.draft.draftGrade&&(JSON.stringify(saved.teams)!==JSON.stringify(this.roster)||JSON.stringify(saved.participants)!==JSON.stringify(this.draft.participants)))){
+   this.draftError='Finish setup and save the team event before assigning players.';return;
+  }
+  this.teamUpdate('random-grade',{version:this.draft.version,grade:g},'G'+g+' filled. Review the assignments in Selection history.');
+ }
  get movable(){return this.unassigned.filter(p=>p.grade && p.grade>=2 && p.grade<=this.draft.teamSize);}
  get moving(){return this.movable.find(p=>p.id===this.moveId);}
  get destinations(){const p=this.moving;return this.grades.filter(g=>p && g>1 && g!==p.grade);}
  get partners(){return this.movable.filter(p=>p.grade===this.destination);}
  get shortGroup(){const g=this.moving?.grade;return !!g && !this.exchange && this.gradeCount(g)<=this.roster.length;}
- get validMove(){return !this.busy && !this.started && !this.groupBusy && !this.draft.teamsLocked &&
+ get validMove(){return !this.busy && !this.started && !this.draft.teamsLocked &&
   this.destinations.includes(this.destination) && (this.exchange?this.partners.some(p=>p.id===this.exchange):!this.draft.draftGrade || !this.shortGroup);}
- closeGroups(){this.editingGroups=false;this.moveId=this.exchange=this.groupNotice='';this.destination=0;}
+ closeGroups(){this.editorPlace='';this.moveId=this.exchange=this.groupNotice='';this.destination=0;}
  applyGroup(){
   const p=this.moving,q=this.partners.find(x=>x.id===this.exchange);
   if(!p || !this.validMove)return;
@@ -561,10 +592,11 @@ export class TeamEventComponent implements OnInit, OnDestroy {
   this.http.post<EventSetup>(this.url+'/'+encodeURIComponent(this.draft.id!)+'/'+path,body,this.options).pipe(captainRequestTimeout(20000)).subscribe({
    next:e=>{
     this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);
+    if(path==='random-grade'){this.closeGroups();this.randomNotice=text;}
     if(path==='player-groups'){this.closeGroups();this.groupNotice=text;}
     if(path==='extra-team')this.extra=null;
-    this.teamNotice=text;this.busy=false;this.cdr.detectChanges();
-   },error:e=>{this.busy=false;this.teamError=e.status===409?'Event changed. Check the latest roster and retry.':e.error?.message||'Unable to confirm save. Refresh and check the roster.';this.cdr.detectChanges();}
+    this.teamNotice=path==='random-grade'?'':text;this.busy=false;this.cdr.detectChanges();
+   },error:e=>{this.busy=false;this.teamError=e.status===409?'Event changed. Check the latest roster and retry.':e.error?.message||'Unable to confirm save. Refresh and check the roster.';if(path==='random-grade')this.draftError=this.teamError;this.cdr.detectChanges();}
   });
  }
  setLogo(t:Team,logo:string){

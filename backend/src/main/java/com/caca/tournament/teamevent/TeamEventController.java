@@ -59,7 +59,7 @@ public class TeamEventController {
   if(req.password()==null||req.password().length()<10||req.password().length()>72)throw bad("Password must contain 10–72 characters");
   if(phoneKey(req.phone()).length()<7)throw denied;
   var e=events.findById(id).filter(this::sourceActive).filter(TeamEvent::isCaptainDraft).orElseThrow(()->denied);
-  if(e.getDraftGrade()!=null||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())throw denied;
+  if(e.getDraftGrade()!=null||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())throw bad("First-time setup closed when drafting started. Use Captain Login or contact the admin.");
   var matches=e.getTeams().stream().filter(t->!t.playerIds().isEmpty()&&e.getParticipants().stream().anyMatch(p->!p.cancelled()&&p.id().equals(t.playerIds().get(0))&&phoneKey(p.phone()).equals(phoneKey(req.phone())))).toList();
   if(matches.size()!=1)throw denied;var t=matches.get(0);
   String key=id+":"+t.id();var existing=captainAccess.findById(key);

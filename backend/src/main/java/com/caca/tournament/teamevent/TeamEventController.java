@@ -133,7 +133,7 @@ public class TeamEventController {
  @GetMapping("/sources") public List<Tournament> sources(@RequestHeader("X-Admin-Pin") String pin){return tournaments.findAll().stream().filter(t->allowed(pin,t)).filter(t->!teamAdmin(pin)||"OPEN".equalsIgnoreCase(t.getStatus())).toList();}
  @GetMapping public List<TeamEvent> list(@RequestHeader("X-Admin-Pin") String pin){Set<String> ids=new HashSet<>();tournaments.findAll().stream().filter(t->allowed(pin,t)).forEach(t->ids.add(t.getId()));return events.findAll().stream().filter(e->ids.contains(e.getSourceTournamentId())).toList();}
  @GetMapping("/sources/{id}/participants") public List<TeamEvent.Participant> candidates(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin){source(id,pin);return registrations.findByTournamentIdAndRecordStatusNot(id,"D").stream().filter(r->"Singles".equalsIgnoreCase(r.getFormat())||r.getFormat()==null||r.getFormat().isBlank()).map(r->new TeamEvent.Participant(r.getId(),r.getId(),r.getPlayerName(),r.getPhone(),false)).toList();}
- public record DraftRow(int row,String name,String grade,String team,String priority,String rank,String phone,String walkIn){}
+ public record DraftRow(int row,String name,String grade,String team,String priority,String rank,String phone){}
  public record DraftSheet(List<DraftRow> rows,List<TeamEvent.Participant> registrations){}
  @PostMapping("/sources/{id}/draft-sheet")
  public DraftSheet draftSheet(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestParam("file") MultipartFile file){
@@ -144,12 +144,13 @@ public class TeamEventController {
    if(sheet.getLastRowNum()>1000)throw bad("Use at most 1,000 player rows.");
    var format=new DataFormatter(Locale.US);
    var rows=new ArrayList<DraftRow>();
-   var headers=List.of("Player Name","Grade","Team Name","Captain Priority","Player Rank","Phone","Walk-in");
+   var headers=List.of("Player Name","Grade","Team Name","Captain Priority","Player Rank","Phone");
    for(int i=0;i<=sheet.getLastRowNum();i++){
     var row=sheet.getRow(i);
     if(row==null){if(i==0)throw bad("Missing header. Use the draft template.");continue;}
-    String[] values=new String[7];
-    for(int j=0;j<7;j++){
+    // Read only the six roster fields. Legacy sheets may contain a seventh column.
+    String[] values=new String[headers.size()];
+    for(int j=0;j<values.length;j++){
      var cell=row.getCell(j);
      if(cell!=null&&(cell.getCellType()==CellType.FORMULA||cell.getCellType()==CellType.ERROR))
       throw bad("Row "+(i+1)+" contains a formula or error. Paste values only.");
@@ -159,8 +160,8 @@ public class TeamEventController {
      if(values[j].length()>200)throw bad("Row "+(i+1)+" has a value longer than 200 characters.");
      if(i==0&&!headers.get(j).equalsIgnoreCase(values[j]))throw bad("Use the draft template. Column "+(j+1)+" must be "+headers.get(j)+".");
     }
-    if(i>0&&!(values[0]+values[2]+values[3]+values[4]+values[5]+values[6]).isBlank())
-     rows.add(new DraftRow(i+1,values[0],values[1],values[2],values[3],values[4],values[5],values[6]));
+    if(i>0&&!(values[0]+values[2]+values[3]+values[4]+values[5]).isBlank())
+     rows.add(new DraftRow(i+1,values[0],values[1],values[2],values[3],values[4],values[5]));
    }
    if(rows.isEmpty())throw bad("Enter players on the first worksheet.");
    return new DraftSheet(rows,eligible);

@@ -37,7 +37,7 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; openDraft?:b
 </div></ng-container>
 <p role="status" *ngIf="groupNotice">{{groupNotice}}</p>
 </ng-template>
-<section class="te"><h1>Team Event <small>30.8Tl</small></h1><p>Event setup, participant pool & team formation</p>
+<section class="te"><h1>Team Event <small>30.8Tm</small></h1><p>Event setup, participant pool & team formation</p>
 <div *ngIf="message" [class.problem]="messageError" role="status" class="notice">{{message}}</div>
 <div class="panel"><button (click)="newEvent()" [disabled]="busy">New Team Event</button> <button (click)="load()" [disabled]="busy">Refresh</button>
 <label>Continue existing event<select [ngModel]="draft.id || ''" (ngModelChange)="open($event)" [disabled]="busy"><option value="">New event</option><option *ngFor="let e of events" [value]="e.id">{{e.name}} — {{e.date}}</option></select></label></div>
@@ -61,11 +61,34 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; openDraft?:b
 <button *ngIf="rounds.length<draft.srrRounds" class="primary" (click)="generate()" [disabled]="busy || !ready || !roundComplete || editingRounds || invalidSrr || draft.rankingRule==='CUSTOM'">Generate SRR Round {{rounds.length+1}}</button>
 <button *ngIf="rounds.length===draft.srrRounds && kos.length<effectiveKO" class="primary" (click)="generateKO()" [disabled]="busy || editingRounds || !roundComplete || !koReady">Generate {{stage(kos.length+1)}}</button>
 <div class="tabs"><button *ngFor="let r of kos.slice().reverse()" [class.primary]="selectedKO && selectedRound===r.number" (click)="choose(r.number,true)">{{stage(r.number)}}</button><button *ngFor="let r of rounds.slice().reverse()" [class.primary]="!selectedKO && selectedRound===r.number" (click)="choose(r.number,false)">SRR {{r.number}}</button></div>
-<div *ngIf="view==='SRR Rounds' || view==='Scores' || view==='Results'"><ng-container *ngFor="let r of selectedRounds"><h3>{{selectedKO?stage(r.number):'SRR Round '+r.number}}</h3><article class="teamcard encounter" *ngFor="let x of r.encounters;let ei=index"><h4><img *ngIf="logo(x.a)" [src]="logo(x.a)"> {{teamName(x.a)}} vs {{x.b?teamName(x.b):'BYE'}} <img *ngIf="x.b && logo(x.b)" [src]="logo(x.b)"></h4>
+<div *ngIf="view==='SRR Rounds' || view==='Scores' || view==='Results'"><ng-container *ngFor="let r of selectedRounds;trackBy:trackRank"><h3>{{selectedKO?stage(r.number):'SRR Round '+r.number}}</h3><article class="teamcard encounter" *ngFor="let x of r.encounters;let ei=index;trackBy:trackRank"><h4><img *ngIf="logo(x.a)" [src]="logo(x.a)"> {{teamName(x.a)}} vs {{x.b?teamName(x.b):'BYE'}} <img *ngIf="x.b && logo(x.b)" [src]="logo(x.b)"></h4>
 <p role="status" *ngIf="x.b && !x.matches.length">
  {{teamName(x.a)}} — {{draft.lineupLocks?.includes(x.a)?'Locked':'Pending'}} ·
  {{teamName(x.b)}} — {{draft.lineupLocks?.includes(x.b)?'Locked':'Pending'}}
-</p><div *ngFor="let m of x.matches;let mi=index" class="panel"><b>{{m.type}} · Venue #{{m.venue}} · Wave {{m.wave}}</b><p>{{playerNames(m.a)}} vs {{playerNames(m.b)}}</p><p>{{m.scoreA==null?'Pending':m.scoreA+' – '+m.scoreB}}</p><div *ngIf="(view==='Scores' || view==='SRR Rounds') && editable(r)"><div class="fields"><input type="number" min="0" max="25" #a [value]="m.scoreA??''" placeholder="Team A score"><input type="number" min="0" max="25" #b [value]="m.scoreB??''" placeholder="Team B score"></div><button class="primary" [disabled]="busy" (click)="score(ei,mi,a.value,b.value)">Save final score</button> <button [disabled]="busy" (click)="makeLink(ei,mi)">{{m.accessToken?'Refresh score link':'Create mobile score link'}}</button><div *ngIf="m.accessToken"><input readonly [value]="mobileLink(m.accessToken)" #linkInput (click)="linkInput.select()"><button (click)="copyLink(m.accessToken)">Copy link</button></div><p *ngIf="m.boardScores?.length as boardCount">Saved boards: {{boardCount}}</p></div></div></article></ng-container></div>
+</p>
+<ng-container *ngIf="x.b && !x.matches.length && !selectedKO && editable(r) && draft.captainDraft && draft.teamsLocked && view!=='Results'">
+<div class="draft-actions">
+<ng-container *ngFor="let tid of [x.a,x.b]">
+<button *ngIf="tid && !draft.lineupLocks?.includes(tid)" [disabled]="busy" (click)="beginLineup(tid,r.number)">Set lineup · {{teamName(tid)}}</button>
+</ng-container>
+</div>
+<ng-container *ngIf="adminOrder as edit">
+<section class="group-edit" *ngIf="edit.event===draft.id && edit.round===r.number && (edit.team===x.a || edit.team===x.b) && !draft.lineupLocks?.includes(edit.team)">
+<h4>{{teamName(edit.team)}} · SRR {{edit.round}}</h4>
+<p>{{draft.rankingRule==='STRICT'?'Same rank order is required. Review before locking.':'Select another player to swap positions, or shuffle the whole lineup.'}}</p>
+<div class="fields">
+<label *ngFor="let pos of edit.order;let i=index;trackBy:trackRank">{{adminSlot(i)}}
+<select [ngModel]="pos" (ngModelChange)="swapAdmin(i,$event)" [disabled]="busy || draft.rankingRule==='STRICT'">
+<option *ngFor="let pid of edit.ids;let j=index" [ngValue]="j">G{{j+1}} · {{draftPlayer(pid)}}</option>
+</select></label></div>
+<div class="draft-actions">
+<button *ngIf="draft.rankingRule!=='STRICT'" [disabled]="busy" (click)="shuffleAdmin()">Shuffle players</button>
+<button [disabled]="busy" (click)="lockAdmin()">Lock lineup</button>
+<button [disabled]="busy" (click)="adminOrder=null">Cancel</button>
+</div>
+<p *ngIf="edit.error" class="problem" role="alert">{{edit.error}}</p>
+</section></ng-container></ng-container>
+<div *ngFor="let m of x.matches;let mi=index" class="panel"><b>{{m.type}} · Venue #{{m.venue}} · Wave {{m.wave}}</b><p>{{playerNames(m.a)}} vs {{playerNames(m.b)}}</p><p>{{m.scoreA==null?'Pending':m.scoreA+' – '+m.scoreB}}</p><div *ngIf="(view==='Scores' || view==='SRR Rounds') && editable(r)"><div class="fields"><input type="number" min="0" max="25" #a [value]="m.scoreA??''" placeholder="Team A score"><input type="number" min="0" max="25" #b [value]="m.scoreB??''" placeholder="Team B score"></div><button class="primary" [disabled]="busy" (click)="score(ei,mi,a.value,b.value)">Save final score</button> <button [disabled]="busy" (click)="makeLink(ei,mi)">{{m.accessToken?'Refresh score link':'Create mobile score link'}}</button><div *ngIf="m.accessToken"><input readonly [value]="mobileLink(m.accessToken)" #linkInput (click)="linkInput.select()"><button (click)="copyLink(m.accessToken)">Copy link</button></div><p *ngIf="m.boardScores?.length as boardCount">Saved boards: {{boardCount}}</p></div></div></article></ng-container></div>
 <div *ngIf="view==='Standings'"><h3>SRR standings</h3><table><tr><th>Rank</th><th>Team</th><th>TW</th><th>MW</th><th>CD</th></tr><tr *ngFor="let t of standings;let i=index"><td>{{i+1}}</td><td>{{t.name}}</td><td>{{t.w}}</td><td>{{t.m}}</td><td>{{t.pd}}</td></tr></table></div>
 <div *ngIf="view==='Brackets'"><h3>Champions bracket</h3><p *ngIf="!kos.length">Generate knockouts after SRR.</p><div class="bracket"><div class="column" *ngFor="let r of kos"><h4>{{stage(r.number)}}</h4><button class="pair" *ngFor="let x of r.encounters" (click)="choose(r.number,true);view='Scores'"><span [class.winner]="winner(x)===x.a"><img *ngIf="logo(x.a)" [src]="logo(x.a)"> {{seed(x.a)}} {{teamName(x.a)}} · {{wins(x,true)}}</span><span [class.winner]="winner(x)===x.b"><img *ngIf="x.b && logo(x.b)" [src]="logo(x.b)"> {{seed(x.b)}} {{x.b?teamName(x.b):''}} · {{wins(x,false)}}</span></button></div></div></div></div><div class="setup" [class.reverse]="started"><div class="panel"><button (click)="configOpen=!configOpen">{{configOpen?'−':'+'}} Event configuration</button><fieldset *ngIf="configOpen" [disabled]="!!draft.draftGrade || started || busy"><div class="fields">
 <label>Roster source<select [ngModel]="draft.sourceTournamentId" (ngModelChange)="sourceChanged($event)" [disabled]="!!draft.id || busy"><option value="">Excel roster — no online registration needed</option><option *ngFor="let s of sources" [value]="s.id">{{s.name}}</option></select></label>
@@ -169,7 +192,8 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; openDraft?:b
 <tbody><tr><td *ngFor="let group of groups"><div *ngFor="let p of group.players">{{p.name}}</div><span *ngIf="!group.players.length">—</span></td></tr></tbody></table></div>
 <p *ngIf="draft.captainDraft && !draft.draftGrade">Click Save Team Event after edits. Confirm each captain has a unique roster phone. Captains can open the draft with that number.</p><p *ngIf="!ready && !draft.captainDraft">Complete all teams and resolve duplicate names before SRR readiness.</p><p *ngIf="ready && !draft.captainDraft">Team formation complete. Save before generating rounds.</p></fieldset></div>
 <div class="panel live-draft" *ngIf="draft.id && draft.captainDraft">
-<h2>Live Draft</h2>
+<h2>Live Draft <button type="button" [attr.aria-expanded]="liveOpen" (click)="liveOpen=!liveOpen">{{liveOpen?'Collapse':'Expand'}}</button></h2>
+<ng-container *ngIf="liveOpen">
 <section class="group-edit" *ngIf="!started && !draft.teamsLocked">
 <h3>Random assignment</h3>
 <p>Fill empty spots only. Existing picks stay in place. Numbers show open spots.</p>
@@ -238,7 +262,7 @@ interface EventSetup { lineupLocks?:string[]; teamsLocked?:boolean; openDraft?:b
 <p *ngIf="!draft.draftHistory?.length">No picks yet.</p>
 <p *ngFor="let h of recentPicks">{{h.time | date:'shortTime'}}{{h.randomBatch?' · Random':''}} · G{{h.grade}} · {{draftTeam(h.teamId)}} · {{draftPlayer(h.playerId)}}</p>
 </ng-container>
-</div><button *ngIf="!draft.draftGrade && !started" class="primary" (click)="save()" [disabled]="busy || !validTeams || !validLineup || !draft.name.trim() || !draft.date || (!draft.sourceTournamentId && !draft.participants.length)">{{busy?'Please wait…':'Save Team Event'}}</button></div></section>`,styles:[`.draft-error,.problem,.notice.problem{color:#b42318;font-weight:400;background:transparent;padding:0} .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.setup{display:flex;flex-direction:column}.setup.reverse>.panel:nth-child(1){order:3}.setup.reverse>.panel:nth-child(2){order:2}.setup.reverse>.panel:nth-child(3){order:1}.setup.reverse>button{display:none}.execution{box-shadow:0 4px 18px #16354c12}.encounter{margin:10px 0}.encounter h4{display:flex;align-items:center;gap:8px}.encounter img,.pair img{width:30px;height:30px;object-fit:contain}.bracket{display:flex;gap:24px;overflow:auto}.column{min-width:210px;display:flex;flex-direction:column;justify-content:space-around;gap:12px}.pair{display:flex;flex-direction:column;gap:8px;text-align:left;background:#f0f7fb;position:relative}.pair span{display:flex;align-items:center;gap:5px}.winner{font-weight:bold;color:#187644}  fieldset{border:0;padding:0;margin:0;min-width:0} table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.teamgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:14px}.teamcard{border:1px solid #c7dbe7;border-radius:10px;padding:12px}.teamcard header{display:flex;align-items:center;gap:12px;background:#006b91;color:white;padding:12px;border-radius:8px}.teamcard img,.initials{width:56px;height:56px;object-fit:contain;background:white;color:#006b91;border-radius:8px}.initials{display:grid;place-items:center;font-weight:bold} .te{max-width:1100px;margin:auto;padding:12px;color:#16354c}.panel{border:1px solid #c7dbe7;border-radius:12px;padding:16px;margin:12px 0;background:#fff}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}label{display:flex;flex-direction:column;gap:5px;margin:8px 0}input,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #a7bdce;border-radius:6px;color:#16354c;background:white}button{padding:8px 12px;border:1px solid #00749b;border-radius:6px;background:white;color:#005c80;cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:#006b91;color:white}.stats{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.stats div{flex:1;min-width:100px;background:#edf6fa;padding:12px;border-radius:8px}.stats b{display:block;font-size:24px}.person{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e2e8ee;padding:8px 0}.person small{display:block;color:#52697b}.notice{padding:12px;background:#edf6fa;border-radius:8px}
+</ng-container></div><button *ngIf="!draft.draftGrade && !started" class="primary" (click)="save()" [disabled]="busy || !validTeams || !validLineup || !draft.name.trim() || !draft.date || (!draft.sourceTournamentId && !draft.participants.length)">{{busy?'Please wait…':'Save Team Event'}}</button></div></section>`,styles:[`.draft-error,.problem,.notice.problem{color:#b42318;font-weight:400;background:transparent;padding:0} .tabs{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.setup{display:flex;flex-direction:column}.setup.reverse>.panel:nth-child(1){order:3}.setup.reverse>.panel:nth-child(2){order:2}.setup.reverse>.panel:nth-child(3){order:1}.setup.reverse>button{display:none}.execution{box-shadow:0 4px 18px #16354c12}.encounter{margin:10px 0}.encounter h4{display:flex;align-items:center;gap:8px}.encounter img,.pair img{width:30px;height:30px;object-fit:contain}.bracket{display:flex;gap:24px;overflow:auto}.column{min-width:210px;display:flex;flex-direction:column;justify-content:space-around;gap:12px}.pair{display:flex;flex-direction:column;gap:8px;text-align:left;background:#f0f7fb;position:relative}.pair span{display:flex;align-items:center;gap:5px}.winner{font-weight:bold;color:#187644}  fieldset{border:0;padding:0;margin:0;min-width:0} table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.teamgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:14px;margin-top:14px}.teamcard{border:1px solid #c7dbe7;border-radius:10px;padding:12px}.teamcard header{display:flex;align-items:center;gap:12px;background:#006b91;color:white;padding:12px;border-radius:8px}.teamcard img,.initials{width:56px;height:56px;object-fit:contain;background:white;color:#006b91;border-radius:8px}.initials{display:grid;place-items:center;font-weight:bold} .te{max-width:1100px;margin:auto;padding:12px;color:#16354c}.panel{border:1px solid #c7dbe7;border-radius:12px;padding:16px;margin:12px 0;background:#fff}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}label{display:flex;flex-direction:column;gap:5px;margin:8px 0}input,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #a7bdce;border-radius:6px;color:#16354c;background:white}button{padding:8px 12px;border:1px solid #00749b;border-radius:6px;background:white;color:#005c80;cursor:pointer}button:disabled{opacity:.5;cursor:default}.primary{background:#006b91;color:white}.stats{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}.stats div{flex:1;min-width:100px;background:#edf6fa;padding:12px;border-radius:8px}.stats b{display:block;font-size:24px}.person{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid #e2e8ee;padding:8px 0}.person small{display:block;color:#52697b}.notice{padding:12px;background:#edf6fa;border-radius:8px}
 .draft-desk{border:1px solid #cbdde7;border-radius:10px;padding:15px;margin:12px 0}
 .execution>button.primary{display:block;margin:12px 0}
 .execution .tabs{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
@@ -364,7 +388,7 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  captainPhone(t:Team){return this.draft.participants.find(p=>p.id===t.playerIds[0])?.phone||'';}
  draftPlayer(id:string){return this.draft.participants.find(p=>p.id===id)?.name??id;}
  draftTeam(id:string){return this.roster.find(t=>t.id===id)?.name??id;}
- private pollDraft(){if(!this.draft.id||!this.draft.draftGrade||this.busy||this.draftPolling)return;const id=this.draft.id;this.draftPolling=true;this.http.get<EventSetup>(this.url+'/'+encodeURIComponent(id)+'/draft',this.options).pipe(captainRequestTimeout(10000)).subscribe({next:e=>{this.draftPolling=false;if(this.draft.id===id&&!this.busy&&(e.version??0)>(this.draft.version??0)){this.draft=e;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.cdr.detectChanges();}},error:()=>{this.draftPolling=false;}});}
+ private pollDraft(){if(!this.draft.id||!this.draft.draftGrade||this.busy||this.draftPolling)return;const id=this.draft.id;this.draftPolling=true;this.http.get<EventSetup>(this.url+'/'+encodeURIComponent(id)+'/draft',this.options).pipe(captainRequestTimeout(10000)).subscribe({next:e=>{this.draftPolling=false;if(this.draft.id===id&&!this.busy&&(e.version??0)>(this.draft.version??0)){this.draft=e;if(this.adminOrder && (e.lineupLocks?.includes(this.adminOrder.team)||this.adminOrder.round!==this.rounds.length))this.adminOrder=null;this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);this.cdr.detectChanges();}},error:()=>{this.draftPolling=false;}});}
  draftCommand(grade:number,paused:boolean,openDraft?:boolean){if(!this.draft.id||this.busy)return;
  if(this.draft.draftGrade && grade!==this.draft.draftGrade && !this.canAdvance(grade-1))return;
  if(!this.draft.draftGrade && grade===2){
@@ -472,7 +496,7 @@ export class TeamEventComponent implements OnInit, OnDestroy {
   this.preview=null;this.playersOpen=false;this.teamsOpen=true;this.candidates=[];
   this.message='Draft prepared. Save Team Event, then share the Captain Portal link before activating G2.';
  }
- newEvent(){this.randomNotice='';this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';this.draft=this.blank();this.configOpen=this.playersOpen=this.teamsOpen=true;this.selectedRound=0;this.selectedKO=false;this.candidates=[];this.message='';} open(id:string){this.randomNotice='';this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';const e=this.events.find(x=>x.id===id);if(e){this.draft=structuredClone(e);this.draft.teams??=[];this.candidates=[];this.message='';this.latest();}else this.newEvent();}
+ newEvent(){this.adminOrder=null;this.liveOpen=true;this.randomNotice='';this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';this.draft=this.blank();this.configOpen=this.playersOpen=this.teamsOpen=true;this.selectedRound=0;this.selectedKO=false;this.candidates=[];this.message='';} open(id:string){this.adminOrder=null;this.liveOpen=true;this.randomNotice='';this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';this.preview=null;this.sheetError='';this.editingRounds=false;this.clearRecovery();this.accessStatus={};this.accessCount='';const e=this.events.find(x=>x.id===id);if(e){this.draft=structuredClone(e);this.draft.teams??=[];this.candidates=[];this.message='';this.latest();}else this.newEvent();}
  sourceChanged(source:string){this.closeGroups();this.extra=null;this.teamError=this.teamNotice='';
   if(this.draft.id||this.busy)return;
   if((this.preview||this.draft.participants.length||this.roster.length)&&!confirm('Switch roster source and clear unsaved players, teams and preview?')){
@@ -613,6 +637,54 @@ export class TeamEventComponent implements OnInit, OnDestroy {
  get rounds(){return this.draft.rounds??[];}
  get started(){return this.rounds.length>0;}
  get roundComplete(){return this.rounds.every(r=>r.encounters.every(x=>(!x.b||x.matches.length>0)&&x.matches.every(m=>m.scoreA!=null&&m.scoreB!=null)));}
+ liveOpen=true;
+ adminOrder:{event:string;round:number;team:string;ids:string[];order:number[];error:string}|null=null;
+ beginLineup(team:string,round:number){
+  const t=this.roster.find(x=>x.id===team);
+  if(!t||!this.draft.id||this.busy||this.draft.lineupLocks?.includes(team))return;
+  if(this.adminOrder?.team===team && this.adminOrder.round===round && this.adminOrder.event===this.draft.id)return;
+  if(this.adminOrder && this.adminOrder.round===round && this.adminOrder.order.some((p,i)=>p!==i) &&
+    !confirm('Discard the unsaved lineup for '+this.teamName(this.adminOrder.team)+'?'))return;
+  this.adminOrder={event:this.draft.id,team,round,ids:[...t.playerIds],order:t.playerIds.map((_,i)=>i),error:''};
+ }
+ adminSlot(i:number){
+  const n=i-this.draft.singles;
+  return n<0?'Singles '+(i+1):'Doubles '+(Math.floor(n/2)+1)+' · Player '+(n%2+1);
+ }
+ swapAdmin(i:number,pos:number){
+  const order=this.adminOrder?.order;
+  if(!order||this.busy||this.draft.rankingRule==='STRICT')return;
+  const j=order.indexOf(pos);
+  if(j>=0)[order[i],order[j]]=[order[j],order[i]];
+ }
+ shuffleAdmin(){
+  const order=this.adminOrder?.order;
+  if(!order||this.busy||this.draft.rankingRule==='STRICT')return;
+  const before=order.slice();
+  for(let i=order.length-1;i>0;i--){
+   const j=Math.floor(Math.random()*(i+1));
+   [order[i],order[j]]=[order[j],order[i]];
+  }
+  if(order.length>1 && order.every((p,i)=>p===before[i]))order.push(order.shift()!);
+ }
+ lockAdmin(){
+  const edit=this.adminOrder;
+  if(!edit||this.busy||this.draft.id!==edit.event||this.rounds.length!==edit.round||this.draft.lineupLocks?.includes(edit.team))return;
+  if(!confirm('Lock '+this.teamName(edit.team)+' for SRR '+edit.round+'? This lineup cannot be changed after locking.'))return;
+  this.busy=true;edit.error='';
+  this.http.post<EventSetup>(this.url+'/'+encodeURIComponent(edit.event)+'/admin-lineup/'+encodeURIComponent(edit.team),
+   {round:edit.round,order:edit.order},this.options).pipe(captainRequestTimeout(20000)).subscribe({
+   next:e=>{
+    this.busy=false;
+    this.events=this.events.map(x=>x.id===e.id?structuredClone(e):x);
+    if(this.draft.id===edit.event){this.draft=e;this.adminOrder=null;this.message='Saved successfully. '+this.teamName(edit.team)+' lineup locked for SRR '+edit.round+'.';}
+    this.cdr.detectChanges();
+   },error:e=>{
+    this.busy=false;edit.error=e.status===409?'Another update was saved. Check the lineup status and retry if pending.':e.error?.message||'Check the lineup status before retrying.';
+    this.pollDraft();this.cdr.detectChanges();
+   }
+  });
+ }
  teamName(id:string){return this.roster.find(t=>t.id===id)?.name??id;}
  playerNames(ids:string[]){return ids.map(id=>this.draft.participants.find(p=>p.id===id)?.name??id).join(' & ');}
  get standings(){const rows=this.roster.map(t=>({id:t.id,name:t.name,w:0,m:0,pd:0}));for(const r of this.rounds)for(const x of r.encounters){const a=rows.find(t=>t.id===x.a);const b=rows.find(t=>t.id===x.b);if(!a)continue;if(!b){a.w++;continue;}if(x.matches.some(m=>m.scoreA==null||m.scoreB==null))continue;let wa=0,wb=0,pd=0;for(const m of x.matches){const d=m.scoreA!-m.scoreB!;if(d>0)wa++;if(d<0)wb++;pd+=d;}a.w+=Number(wa>wb);b.w+=Number(wb>wa);a.m+=wa;b.m+=wb;a.pd+=pd;b.pd-=pd;}return rows.sort((a,b)=>b.w-a.w||b.m-a.m||b.pd-a.pd||a.id.localeCompare(b.id));}

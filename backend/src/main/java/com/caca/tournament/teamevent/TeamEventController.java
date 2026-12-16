@@ -469,6 +469,15 @@ public class TeamEventController {
   }
   return null;
  }
+ @PostMapping("/{id}/admin-lineup/{teamId}")
+ public TeamEvent adminLineup(@PathVariable String id,@PathVariable String teamId,
+   @RequestHeader("X-Admin-Pin") String pin,@RequestBody LineupRequest req){
+  var e=event(id,pin);
+  var team=e.getTeams().stream().filter(t->t.id().equals(teamId)).findFirst()
+    .orElseThrow(()->bad("Team not found in this event."));
+  submitOrder(e,team,req);
+  return persist(e);
+ }
  @PostMapping("/{id}/captain/lineup")
  public CaptainView lockLineup(@PathVariable String id,@RequestHeader("X-Captain-Token") String token,@RequestBody LineupRequest req){
   var e=events.findById(id).orElseThrow();

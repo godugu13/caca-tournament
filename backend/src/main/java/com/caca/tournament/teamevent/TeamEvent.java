@@ -18,6 +18,8 @@ public class TeamEvent {
  private int teamSize=5, srrRounds=5, knockoutRounds=3, singles=1, doubles=2, boards=12, duration=35;
  private boolean captainDraft;
  private boolean teamsLocked;
+ @com.fasterxml.jackson.annotation.JsonIgnore
+ private List<String> lateCaptainTeams=new ArrayList<>();
  // Persist with Mongo, but exclude private orders from all JSON event responses.
  @com.fasterxml.jackson.annotation.JsonIgnore
  private List<SubmittedOrder> submittedOrders=new ArrayList<>();

@@ -59,9 +59,10 @@ public class TeamEventController {
   if(req.password()==null||req.password().length()<10||req.password().length()>72)throw bad("Password must contain 10–72 characters");
   if(phoneKey(req.phone()).length()<7)throw denied;
   var e=events.findById(id).filter(this::sourceActive).filter(TeamEvent::isCaptainDraft).orElseThrow(()->denied);
-  if(e.getDraftGrade()!=null||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())throw bad("First-time setup closed when drafting started. Use Captain Login or contact the admin.");
+
   var matches=e.getTeams().stream().filter(t->!t.playerIds().isEmpty()&&e.getParticipants().stream().anyMatch(p->!p.cancelled()&&p.id().equals(t.playerIds().get(0))&&phoneKey(p.phone()).equals(phoneKey(req.phone())))).toList();
   if(matches.size()!=1)throw denied;var t=matches.get(0);
+  if((e.getDraftGrade()!=null&&!e.getLateCaptainTeams().contains(t.id()))||e.isTeamsLocked()||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())throw bad("First-time setup closed when drafting started. Use Captain Login or contact the admin.");
   String key=id+":"+t.id();var existing=captainAccess.findById(key);
   if(existing.isPresent()&&existing.get().getHash()!=null)throw new ResponseStatusException(HttpStatus.CONFLICT,"Account already registered; log in or contact Admin");
   String hash=CaptainAccess.hash(req.password());
@@ -111,6 +112,57 @@ public class TeamEventController {
   return e.getTeams().stream().filter(t->t.playerIds().get(g-1)==null||t.playerIds().get(g-1).isBlank()).map(TeamEvent.Team::captainRank).sorted(g%2==0?Comparator.reverseOrder():Comparator.naturalOrder()).findFirst().orElse(null);
  }
  @GetMapping("/{id}/draft") public TeamEvent draftState(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin){return event(id,pin);}
+ public record LogoChange(Long version,String logo){}
+ @PostMapping("/{id}/teams/{teamId}/logo")
+ public TeamEvent changeLogo(@PathVariable String id,@PathVariable String teamId,@RequestHeader("X-Admin-Pin") String pin,@RequestBody LogoChange req){
+  var e=event(id,pin);
+  checkVersion(e,req.version());
+  var t=teamById(e,teamId);
+  var logo=Objects.toString(req.logo(),"");
+  if(!logo.isEmpty()&&(logo.length()>100000||!logo.matches("data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+")))throw bad("Invalid team logo");
+  e.getTeams().set(e.getTeams().indexOf(t),new TeamEvent.Team(t.id(),t.name(),logo,t.playerIds(),t.captainRank()));
+  return persist(e);
+ }
+ public record ExtraPlayer(int grade,String name,String phone){}
+ public record ExtraTeam(Long version,String name,List<ExtraPlayer> players){}
+ @PostMapping("/{id}/extra-team")
+ public TeamEvent extraTeam(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody ExtraTeam req){
+  var e=event(id,pin);
+  checkVersion(e,req.version());
+  appendLiveTeam(e,req);
+  validateTeams(e);
+  return persist(e);
+ }
+ private void appendLiveTeam(TeamEvent e,ExtraTeam req){
+  if(!e.isCaptainDraft()||e.isTeamsLocked()||e.getDraftGrade()==null||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())
+   throw bad("Add teams during setup or an unlocked draft.");
+  int size=e.getTeamSize(),rank=e.getTeams().size()+1;
+  if(req.name()==null||req.name().isBlank()||req.name().length()>100||req.players()==null||req.players().size()>size)throw bad("Check team name and players");
+  var slots=new ArrayList<>(Collections.nCopies(size,""));
+  var added=new HashSet<Integer>();
+  for(var row:req.players()){
+   if(row==null||row.grade()<1||row.grade()>size||!added.add(row.grade())||row.name()==null||row.name().isBlank()||row.name().length()>200)throw bad("Check player names and grades");
+   var phone=Objects.toString(row.phone(),"").trim();
+   var number=phoneKey(phone);
+   if(phone.length()>30||(!phone.isEmpty()&&(number.length()<7||number.length()>15))||(row.grade()==1&&number.length()<7))throw bad("Enter a valid captain phone and check player phones");
+   if(e.getParticipants().stream().anyMatch(p->!p.cancelled()&&
+      ((!number.isEmpty()&&number.equals(phoneKey(p.phone())))||
+       (p.name().trim().equalsIgnoreCase(row.name().trim())&&(number.isEmpty()||phoneKey(p.phone()).isEmpty())))))throw bad("Duplicate player or phone in G"+row.grade());
+   String pid=UUID.randomUUID().toString();
+   e.getParticipants().add(new TeamEvent.Participant(pid,null,row.name().trim(),phone,false,row.grade(),null,null,null,null));
+   if(row.grade()<e.getDraftGrade())slots.set(row.grade()-1,pid);
+  }
+  for(int i=1;i<=size;i++){
+   final int grade=i;
+   if((i<e.getDraftGrade()&&slots.get(i-1).isBlank())||e.getParticipants().stream().filter(p->!p.cancelled()&&Objects.equals(p.grade(),grade)).count()<rank)
+    throw bad("Include a player for G"+i);
+  }
+  if(e.getParticipants().size()>1000||e.getParticipants().stream().filter(p->!p.cancelled()).count()/size!=rank)throw bad("Check player count and reserves before adding a team");
+  String tid=UUID.randomUUID().toString();
+  e.getTeams().add(new TeamEvent.Team(tid,req.name().trim(),"",slots,rank));
+  e.getLateCaptainTeams().add(tid);
+  e.setDraftPaused(true);
+ }
  public record DraftCommand(int grade,boolean paused) {}
  @PostMapping("/{id}/draft") public TeamEvent draftControl(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody DraftCommand req){
   var e=event(id,pin);if(!e.isCaptainDraft()||e.isTeamsLocked()||!e.getRounds().isEmpty())throw bad("Draft unavailable");validateTeams(e);

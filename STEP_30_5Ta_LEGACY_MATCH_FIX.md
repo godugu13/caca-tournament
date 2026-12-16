@@ -1,1 +1,0 @@
-Legacy matches have no revision field. Use nullable Long at MongoDB constructor boundary and normalize missing/null revision to zero. Existing scores, tokens and board scores remain unchanged. No database migration required. Rebuild backend and reopen existing event.

@@ -1,2 +1,0 @@
-30.6T grading foundation (partial release)
-Adds optional participant grade, historical rank, playing style, preferred format and description. Existing records remain ungraded. Edit in participant setup and save the event. Team selectors show grade and rank. Existing manual captain selection remains first roster slot. No captain authentication or draft endpoints in this package. Existing setup lock after SRR remains. No grading restrictions on manual roster assignments yet. Compile and test locally before deployment.

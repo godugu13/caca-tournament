@@ -1,1 +1,0 @@
-Active player scoring catalog, Team Event phone lookup and optional direct links on SRR Rounds and Scores. Regular formats inferred from matching active formats. No migration. Phone-only lookup follows existing Player Score trust model; not strong authentication. Multiple matches for a shared phone require admin direct link. No build/runtime tests performed.

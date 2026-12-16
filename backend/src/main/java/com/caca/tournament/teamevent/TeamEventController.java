@@ -40,45 +40,113 @@ public class TeamEventController {
   return e;}
  private final CaptainAccessRepository captainAccess;
  private final org.springframework.data.mongodb.core.MongoTemplate mongo;
- public record ResetRequest(String captainId) {}
- public record ActivateRequest(String phone,String password) {}
+ public record ResetRequest(String captainId,String phone) {}
+ public record Recovery(String code,long expires) {}
+ public record CaptainPhone(Long version,String captainId,String phone) {}
+ public record ActivateRequest(String phone,String password,String code) {}
  public record CaptainLogin(String phone,String password) {}
  public record CaptainEvent(String id,String name) {}
  public record CaptainPlayer(String id,String name,Integer grade,Integer historicalRank,String style,String preference,String description,String team) {}
  public record CaptainView(String eventName,String teamName,String logo,Integer captainRank,int teamSize,List<CaptainPlayer> players,String token,Integer draftGrade,boolean draftPaused,Integer activeCaptain,List<String> rosterNames,boolean teamsLocked,LineupView lineup) {}
- @PostMapping("/{id}/captains/{teamId}/reset") public void captainReset(@PathVariable String id,@PathVariable String teamId,@RequestHeader("X-Admin-Pin") String pin,@RequestBody ResetRequest req){
-  var e=event(id,pin);var t=e.getTeams().stream().filter(x->x.id().equals(teamId)).findFirst().orElseThrow(()->bad("Save team first"));
-  if(!e.isCaptainDraft()||t.playerIds().isEmpty()||!Objects.equals(t.playerIds().get(0),req.captainId()))throw bad("Save captain assignment first");
-  if(!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())throw bad("Password reset unavailable after play starts");
-  captainAccess.deleteById(id+":"+teamId);
+ private TeamEvent.Participant rosterCaptain(TeamEvent e,String teamId,String captainId){
+  var t=e.getTeams().stream().filter(x->x.id().equals(teamId)).findFirst().orElseThrow(()->bad("Save the team first."));
+  if(!e.isCaptainDraft()||t.playerIds().isEmpty()||!Objects.equals(t.playerIds().get(0),captainId))throw bad("Save captain assignment first.");
+  return e.getParticipants().stream().filter(p->!p.cancelled()&&p.id().equals(captainId)).findFirst().orElseThrow(()->bad("Check captain assignment."));
+ }
+ private void uniquePhone(TeamEvent e,String captainId,String phone){
+  String number=phoneKey(phone);
+  if(number.isEmpty())throw bad("Enter a phone number containing digits.");
+  var captains=new HashSet<String>();
+  for(var t:e.getTeams())if(!t.playerIds().isEmpty())captains.add(t.playerIds().get(0));
+  if(e.getParticipants().stream().anyMatch(p->captains.contains(p.id())&&!p.id().equals(captainId)&&!p.cancelled()&&number.equals(phoneKey(p.phone()))))
+   throw bad("Another captain uses this phone. Correct the roster phone first.");
+ }
+ @PostMapping("/{id}/captains/{teamId}/phone")
+ public TeamEvent correctPhone(@PathVariable String id,@PathVariable String teamId,@RequestHeader("X-Admin-Pin") String pin,@RequestBody CaptainPhone req){
+  var e=event(id,pin);checkVersion(e,req.version());
+  var p=rosterCaptain(e,teamId,req.captainId());
+  uniquePhone(e,p.id(),req.phone());
+  e.getParticipants().set(e.getParticipants().indexOf(p),new TeamEvent.Participant(p.id(),p.registrationId(),p.name(),req.phone().trim(),false,p.grade(),p.historicalRank(),p.style(),p.preference(),p.description()));
+  return persist(e);
+ }
+ @GetMapping("/{id}/captains/access")
+ public Map<String,String> accessStatus(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin){
+  var e=event(id,pin);var result=new HashMap<String,String>();
+  var records=new HashMap<String,CaptainAccess>();
+  captainAccess.findAllById(e.getTeams().stream().map(t->id+":"+t.id()).toList()).forEach(c->records.put(c.getId(),c));
+  for(var t:e.getTeams()){
+   var c=records.get(id+":"+t.id());
+   boolean linked=c!=null&&!t.playerIds().isEmpty()&&Objects.equals(c.getCaptainId(),t.playerIds().get(0));
+   String status=linked&&c.getHash()!=null?"Password set":"Setup needed";
+   if(linked&&c.getActivationExpires()!=null&&c.getActivationExpires()>System.currentTimeMillis())status+=" · Code pending";
+   result.put(t.id(),status);
+  }
+  return result;
+ }
+ private boolean usableCode(CaptainAccess record,String captainId,String digest,long now){
+  return record!=null&&Objects.equals(captainId,record.getCaptainId())&&record.getActivationExpires()!=null&&
+    record.getActivationExpires()>now&&digest.equals(record.getActivationHash());
+ }
+ private String codeHash(String code,String phone){
+  try{
+   var bytes=(phoneKey(phone)+":"+code.trim().replace("-","").toUpperCase(Locale.ROOT)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+   return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+  }catch(java.security.NoSuchAlgorithmException ex){throw new IllegalStateException(ex);}
+ }
+ @PostMapping("/{id}/captains/{teamId}/reset")
+ public Recovery captainReset(@PathVariable String id,@PathVariable String teamId,@RequestHeader("X-Admin-Pin") String pin,@RequestBody ResetRequest req){
+  var e=event(id,pin);var p=rosterCaptain(e,teamId,req.captainId());
+  if(!sourceActive(e))throw bad("Reopen the source event before recovering access.");
+  uniquePhone(e,p.id(),p.phone());
+  if(!phoneKey(p.phone()).equals(phoneKey(req.phone())))throw bad("Save the captain phone before generating a code.");
+  byte[] bytes=new byte[8];new java.security.SecureRandom().nextBytes(bytes);
+  String code=HexFormat.of().withUpperCase().formatHex(bytes).replaceAll("(.{4})(?=.)","$1-");
+  long expires=System.currentTimeMillis()+900000L;
+  String key=id+":"+teamId;
+  var query=org.springframework.data.mongodb.core.query.Query.query(org.springframework.data.mongodb.core.query.Criteria.where("_id").is(key));
+  var update=new org.springframework.data.mongodb.core.query.Update().set("captainId",p.id())
+   .set("activationHash",codeHash(code,p.phone())).set("activationExpires",expires);
+  var old=captainAccess.findById(key);
+  if(old.isPresent()&&!Objects.equals(old.get().getCaptainId(),p.id()))update.unset("hash");
+  mongo.upsert(query,update,CaptainAccess.class);
+  return new Recovery(code,expires);
  }
  @GetMapping("/captain/events") public List<CaptainEvent> captainEvents(){return events.findAll().stream().filter(this::sourceActive).filter(TeamEvent::isCaptainDraft).map(e->new CaptainEvent(e.getId(),e.getName())).toList();}
  private final java.util.concurrent.ConcurrentHashMap<String,Long> captainAttempts=new java.util.concurrent.ConcurrentHashMap<>();
  @PostMapping("/{id}/captain/activate") public CaptainView activate(@PathVariable String id,@RequestBody ActivateRequest req){
   var denied=new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Captain registration unavailable");
   if(req.password()==null||req.password().length()<10||req.password().length()>72)throw bad("Password must contain 10–72 characters");
-  if(phoneKey(req.phone()).length()<7)throw denied;
+  if(phoneKey(req.phone()).isEmpty())throw denied;
   var e=events.findById(id).filter(this::sourceActive).filter(TeamEvent::isCaptainDraft).orElseThrow(()->denied);
 
   var matches=e.getTeams().stream().filter(t->!t.playerIds().isEmpty()&&e.getParticipants().stream().anyMatch(p->!p.cancelled()&&p.id().equals(t.playerIds().get(0))&&phoneKey(p.phone()).equals(phoneKey(req.phone())))).toList();
   if(matches.size()!=1)throw denied;var t=matches.get(0);
-  if((e.getDraftGrade()!=null&&!e.getLateCaptainTeams().contains(t.id()))||e.isTeamsLocked()||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())throw bad("First-time setup closed when drafting started. Use Captain Login or contact the admin.");
-  String key=id+":"+t.id();var existing=captainAccess.findById(key);
-  if(existing.isPresent()&&existing.get().getHash()!=null)throw new ResponseStatusException(HttpStatus.CONFLICT,"Account already registered; log in or contact Admin");
-  String hash=CaptainAccess.hash(req.password());
-  if(existing.isEmpty()){
-   var c=new CaptainAccess();c.setId(key);c.setCaptainId(t.playerIds().get(0));c.setHash(hash);
-   try{mongo.insert(c);}catch(org.springframework.dao.DuplicateKeyException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Account already registered");}
-  }else{
-   var query=org.springframework.data.mongodb.core.query.Query.query(org.springframework.data.mongodb.core.query.Criteria.where("_id").is(key).and("hash").is(null));
-   var update=new org.springframework.data.mongodb.core.query.Update().set("captainId",t.playerIds().get(0)).set("hash",hash).unset("activationHash").unset("activationExpires");
-   if(mongo.updateFirst(query,update,CaptainAccess.class).getModifiedCount()!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"Account already registered");
+  String key=id+":"+t.id();
+  if(req.code()!=null&&!req.code().isBlank()){
+   if(!req.code().trim().replace("-","").matches("[A-Fa-f0-9]{16}"))throw bad("Check the one-time code from your admin.");
+   String digest=codeHash(req.code(),req.phone());
+   if(!usableCode(captainAccess.findById(key).orElse(null),t.playerIds().get(0),digest,System.currentTimeMillis()))
+    throw bad("Code invalid, expired or already used. Ask the admin for the latest code.");
+   var hash=CaptainAccess.hash(req.password());
+   var query=org.springframework.data.mongodb.core.query.Query.query(org.springframework.data.mongodb.core.query.Criteria.where("_id").is(key)
+     .and("captainId").is(t.playerIds().get(0)).and("activationHash").is(digest)
+     .and("activationExpires").gt(System.currentTimeMillis()));
+   var update=new org.springframework.data.mongodb.core.query.Update().set("hash",hash).unset("activationHash").unset("activationExpires");
+   if(mongo.updateFirst(query,update,CaptainAccess.class).getModifiedCount()!=1)
+    throw bad("Code invalid, expired or already used. Check the latest code or ask the admin for another.");
+   return captainView(e,t,newSession(e,t,hash));
   }
-  return captainView(e,t,newSession(e,t));
+  if(captainAccess.findById(key).isPresent())throw bad("Use Captain Login if you have a password, or choose Use admin code to set a new one.");
+  if((e.getDraftGrade()!=null&&!e.getLateCaptainTeams().contains(t.id()))||e.isTeamsLocked()||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty())
+   throw bad("Drafting has started. Ask the admin for a one-time code and select Use admin code.");
+  String hash=CaptainAccess.hash(req.password());
+  var c=new CaptainAccess();c.setId(key);c.setCaptainId(t.playerIds().get(0));c.setHash(hash);
+  try{mongo.insert(c);}catch(org.springframework.dao.DuplicateKeyException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Account already registered");}
+  return captainView(e,t,newSession(e,t,hash));
  }
  @PostMapping("/{id}/captain/login") public CaptainView captainLogin(@PathVariable String id,@RequestBody CaptainLogin req){
   var denied=new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Invalid captain credentials");
-  if(req.password()==null||req.password().length()>72||phoneKey(req.phone()).length()<7)throw denied;
+  if(req.password()==null||req.password().length()>72||phoneKey(req.phone()).isEmpty())throw denied;
   var e=events.findById(id).filter(this::sourceActive).filter(TeamEvent::isCaptainDraft).orElseThrow(()->denied);
   var key=id+":"+phoneKey(req.phone());long now=System.currentTimeMillis();
   captainAttempts.entrySet().removeIf(x->now-x.getValue()>60000);if(captainAttempts.size()>10000)throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
@@ -86,7 +154,7 @@ public class TeamEventController {
   var matches=e.getTeams().stream().filter(t->!t.playerIds().isEmpty()&&e.getParticipants().stream().anyMatch(p->!p.cancelled()&&p.id().equals(t.playerIds().get(0))&&phoneKey(p.phone()).equals(phoneKey(req.phone())))).toList();
   if(matches.size()!=1)throw denied;var t=matches.get(0);var c=captainAccess.findById(id+":"+t.id()).orElseThrow(()->denied);
   if(!Objects.equals(c.getCaptainId(),t.playerIds().get(0))||!CaptainAccess.verify(req.password(),c.getHash()))throw denied;
-  return captainView(e,t,newSession(e,t));
+  return captainView(e,t,newSession(e,t,c.getHash()));
  }
  private CaptainView captainView(TeamEvent e,TeamEvent.Team t,String token){
   var pool=e.getParticipants().stream().filter(p->!p.cancelled()).map(p->new CaptainPlayer(p.id(),p.name(),p.grade(),p.historicalRank(),p.style(),p.preference(),p.description(),e.getTeams().stream().filter(x->x.playerIds().contains(p.id())).map(TeamEvent.Team::name).findFirst().orElse(null))).toList();
@@ -94,10 +162,10 @@ public class TeamEventController {
  }
  private record Session(String eventId,String teamId,String captainId,String hash,long expires) {}
  private final java.util.concurrent.ConcurrentHashMap<String,Session> sessions=new java.util.concurrent.ConcurrentHashMap<>();
- private String newSession(TeamEvent e,TeamEvent.Team t){
+ private String newSession(TeamEvent e,TeamEvent.Team t,String verifiedHash){
   long now=System.currentTimeMillis();sessions.entrySet().removeIf(x->x.getValue().expires()<now);
-  String token=UUID.randomUUID().toString()+UUID.randomUUID();var c=captainAccess.findById(e.getId()+":"+t.id()).orElseThrow();
-  sessions.put(token,new Session(e.getId(),t.id(),t.playerIds().get(0),c.getHash(),now+43200000));return token;
+  String token=UUID.randomUUID().toString()+UUID.randomUUID();
+  sessions.put(token,new Session(e.getId(),t.id(),t.playerIds().get(0),verifiedHash,now+43200000));return token;
  }
  private TeamEvent.Team sessionTeam(TeamEvent e,String token){
   var x=sessions.get(token);var denied=new ResponseStatusException(HttpStatus.UNAUTHORIZED,"Login again");
@@ -144,7 +212,7 @@ public class TeamEventController {
    if(row==null||row.grade()<1||row.grade()>size||!added.add(row.grade())||row.name()==null||row.name().isBlank()||row.name().length()>200)throw bad("Check player names and grades");
    var phone=Objects.toString(row.phone(),"").trim();
    var number=phoneKey(phone);
-   if(phone.length()>30||(!phone.isEmpty()&&(number.length()<7||number.length()>15))||(row.grade()==1&&number.length()<7))throw bad("Enter a valid captain phone and check player phones");
+   if(row.grade()==1?number.isEmpty():(!phone.isEmpty()&&(number.length()<7||number.length()>15)))throw bad("Enter a valid captain phone and check player phones");
    if(e.getParticipants().stream().anyMatch(p->!p.cancelled()&&
       ((!number.isEmpty()&&number.equals(phoneKey(p.phone())))||
        (p.name().trim().equalsIgnoreCase(row.name().trim())&&(number.isEmpty()||phoneKey(p.phone()).isEmpty())))))throw bad("Duplicate player or phone in G"+row.grade());

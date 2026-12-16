@@ -1,1 +1,0 @@
-30.6Tb1: Captain login and password request timeout (20 seconds), explicit change detection after login/event loading, clearer network and server errors. No authentication protocol changes. Runtime/build testing pending.

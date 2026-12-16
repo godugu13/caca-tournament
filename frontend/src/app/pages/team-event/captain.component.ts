@@ -12,9 +12,12 @@ interface View {lineup?:Lineup|null;teamsLocked?:boolean;rosterNames:string[];to
 <section><h1>Captain Portal</h1><p role="status" [class.problem]="message!=='Selection locked.'">{{message}}</p>
 <form *ngIf="!view" (ngSubmit)="login()">
 <button type="button" [disabled]="busy" (click)="toggleSetup()">{{activateMode?'Back to login':'First-time password setup'}}</button>
+<button type="button" [disabled]="busy" *ngIf="!recoverMode" (click)="beginRecovery()">Use admin code</button>
+<p *ngIf="recoverMode">Missed setup or forgot your password? Ask the admin for a one-time code. Enter it below to set your password.</p>
 <label>Team Event<select name="event" [(ngModel)]="id" required [disabled]="busy"><option value="">Select event</option><option *ngFor="let e of events" [value]="e.id">{{e.name}}</option></select></label>
 <label>Registered phone<input name="phone" type="tel" autocomplete="username" [(ngModel)]="phone" required [disabled]="busy"></label>
 <small>Use the phone number on your captain roster.</small>
+<label *ngIf="recoverMode">One-time admin code<input name="recoveryCode" autocomplete="one-time-code" [(ngModel)]="recoveryCode" required [disabled]="busy"></label>
 <label for="capPass">{{activateMode?'Create password':'Password'}}</label>
 <div class="secret"><input id="capPass" name="password" [type]="showPassword?'text':'password'" [attr.autocomplete]="activateMode?'new-password':'current-password'" [(ngModel)]="password" [disabled]="busy" required maxlength="72"><button class="eye" type="button" [attr.aria-label]="showPassword?'Hide password':'Show password'" [attr.aria-pressed]="showPassword" (click)="showPassword=!showPassword">
  <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
@@ -27,7 +30,7 @@ interface View {lineup?:Lineup|null;teamsLocked?:boolean;rosterNames:string[];to
  <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path *ngIf="showConfirm" d="M3 3L21 21"/></svg></button></div>
 <small class="problem" *ngIf="confirm && password!==confirm">Passwords do not match.</small>
 </ng-container>
-<button type="submit" class="signin" [disabled]="busy || !id || !phone || !password || (activateMode && (password!==confirm || password.length<10))">{{busy?'Please wait…':activateMode?'Create password':'Captain Login'}}</button></form>
+<button type="submit" class="signin" [disabled]="busy || !id || !phone || !password || (recoverMode && !recoveryCode.trim()) || (activateMode && (password!==confirm || password.length<10))">{{busy?'Please wait…':recoverMode?'Set password and sign in':activateMode?'Create password':'Captain Login'}}</button></form>
 <ng-container *ngIf="view as v"><header><div class="identity"><img *ngIf="v.logo" [src]="v.logo" alt="Team logo"><h2>{{v.teamName}}</h2><p>{{v.eventName}} · C{{v.captainRank}}</p></div><div class="live-roster"><h3>My Team Roster</h3><div class="roster-row" *ngFor="let g of grades"><b>{{g===1?'C'+v.captainRank:'G'+g}}</b><span [class.pending]="!v.rosterNames[g-1]" [class.captain-name]="g===1">{{v.rosterNames[g-1] || "Awaiting selection"}}<small *ngIf="g===1">Captain</small></span></div></div></header><button [disabled]="busy" (click)="logout()">Captain Logout</button><ng-container *ngIf="v.teamsLocked">
 <p class="locked" role="status">Teams Locked</p>
 <p *ngIf="!v.lineup">No active SRR pairing.</p>
@@ -89,18 +92,24 @@ const was=this.view?.activeCaptain===this.view?.captainRank&&!this.view?.draftPa
  ngOnDestroy(){clearInterval(this.timer);this.requests.unsubscribe();}
  get grades(){return Array.from({length:this.view?.teamSize??0},(_,i)=>i+1);}
  get visible(){return (this.view?.players??[]).filter(p=>p.grade===this.grade).sort((a,b)=>(a.historicalRank??999999)-(b.historicalRank??999999));}
+ recoverMode=false;recoveryCode='';
+ beginRecovery(){
+  this.activateMode=false;this.toggleSetup();this.recoverMode=true;
+ }
  toggleSetup(){
+  this.recoveryCode='';this.recoverMode=false;
   this.activateMode=!this.activateMode;
   this.showPassword=this.showConfirm=false;
   this.password=this.confirm=this.message='';
  }
  login(){
   if(this.busy||!this.id)return;
-  if(this.phone.replace(/\D/g,'').length<7){this.message='Enter the roster phone number with at least 7 digits.';return;}
+  if(!/\d/.test(this.phone)){this.message='Enter the phone number shown on the captain card.';return;}
+  if(this.recoverMode&&!this.recoveryCode.trim()){this.message='Enter the one-time code from the admin.';return;}
   if(this.activateMode&&(this.password.length<10||this.password.length>72||this.confirm!==this.password)){
    this.message='Enter matching passwords of 10–72 characters.';return;
   }
-  this.busy=true;this.message='';const password=this.password;this.showConfirm=false;this.showPassword=false;this.password='';this.confirm='';this.requests.add(this.http.post<View>(this.url+'/'+encodeURIComponent(this.id)+'/captain/'+(this.activateMode?'activate':'login'),{phone:this.phone,password}).pipe(timeout(20000)).subscribe({next:v=>{this.apply(v);this.activateMode=false;this.showConfirm=false;this.showPassword=false;this.grade=2;this.busy=false;this.cdr.detectChanges();},error:e=>{this.busy=false;this.message=e.name==='TimeoutError'?'Login timed out. Check the backend and retry.':e.status===0?'Cannot reach backend. Check that it is running.':e.status>=500?'Backend error. Check server logs.':e.status===429?'Wait a few seconds before retrying.':e.status===409?'Account already registered. Log in or contact Admin.':this.activateMode?(e.status===400&&e.error?.message?e.error.message:'Check the event and phone. Ask the admin to confirm this number belongs to exactly one captain.'):'Login failed. Check your phone and password or contact Admin.';this.cdr.detectChanges();}}));}
+  this.busy=true;this.message='';const password=this.password;this.showConfirm=false;this.showPassword=false;this.password='';this.confirm='';this.requests.add(this.http.post<View>(this.url+'/'+encodeURIComponent(this.id)+'/captain/'+(this.activateMode?'activate':'login'),{phone:this.phone,password,code:this.recoverMode?this.recoveryCode.trim():null}).pipe(timeout(20000)).subscribe({next:v=>{this.apply(v);this.recoveryCode='';this.recoverMode=false;this.activateMode=false;this.showConfirm=false;this.showPassword=false;this.grade=2;this.busy=false;this.cdr.detectChanges();},error:e=>{this.busy=false;this.message=e.name==='TimeoutError'?'Login timed out. Check the backend and retry.':e.status===0?'Cannot reach backend. Check that it is running.':e.status>=500?'Backend error. Check server logs.':e.status===429?'Wait a few seconds before retrying.':e.status===409?'Account already registered. Log in or contact Admin.':this.activateMode?(e.status===400&&e.error?.message?e.error.message:'Check the event and phone. Ask the admin to confirm this number belongs to exactly one captain.'):'Check the event, phone and password. For a reset, ask the admin for a code and select Use admin code.';this.cdr.detectChanges();}}));}
  selectGrade(g:number){this.grade=g;this.cdr.detectChanges();}
- logout(){if(this.view)this.requests.add(this.http.post(this.url+'/'+encodeURIComponent(this.id)+'/captain/logout',{},this.headers()).subscribe({error:()=>{}}));this.activateMode=false;this.showConfirm=false;this.showPassword=false;this.confirm='';this.view=null;this.phone='';this.password='';this.message='';this.busy=false;this.cdr.detectChanges();}
+ logout(){if(this.view)this.requests.add(this.http.post(this.url+'/'+encodeURIComponent(this.id)+'/captain/logout',{},this.headers()).subscribe({error:()=>{}}));this.recoveryCode='';this.recoverMode=false;this.activateMode=false;this.showConfirm=false;this.showPassword=false;this.confirm='';this.view=null;this.phone='';this.password='';this.message='';this.busy=false;this.cdr.detectChanges();}
 }

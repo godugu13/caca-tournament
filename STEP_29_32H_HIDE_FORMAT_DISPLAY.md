@@ -1,1 +1,0 @@
-Step 29.32H: Hide format from public registration form, registration success confirmation, and Dashboard tournament cards. Keep format internally for correct registration routing, validation, and scoring. Backend unchanged. Build/browser test not run.

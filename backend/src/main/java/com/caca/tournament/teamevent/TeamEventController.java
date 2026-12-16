@@ -219,6 +219,38 @@ public class TeamEventController {
   e.setDraftPaused(true);
  }
  public record DraftCommand(int grade,boolean paused) {}
+ public record GroupChange(Long version,String playerId,int target,String swapId){}
+ @PostMapping("/{id}/player-groups")
+ public TeamEvent changeGroups(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody GroupChange req){
+  var e=event(id,pin);
+  checkVersion(e,req.version());
+  applyGroupChange(e,req);
+  return persist(e);
+ }
+ private TeamEvent.Participant movablePlayer(TeamEvent e,String id){
+  return e.getParticipants().stream().filter(p->p.id().equals(id)&&!p.cancelled()&&p.grade()!=null&&
+   p.grade()>=2&&p.grade()<=e.getTeamSize()&&e.getTeams().stream().noneMatch(t->t.playerIds().contains(id)))
+   .findFirst().orElseThrow(()->bad("Choose an unassigned player from G2 or higher."));
+ }
+ private TeamEvent.Participant regrade(TeamEvent.Participant p,int grade){
+  return new TeamEvent.Participant(p.id(),p.registrationId(),p.name(),p.phone(),p.cancelled(),grade,
+   p.historicalRank(),p.style(),p.preference(),p.description());
+ }
+ private void applyGroupChange(TeamEvent e,GroupChange req){
+  if(!e.isCaptainDraft()||e.getDraftGrade()==null||e.isTeamsLocked()||!e.getRounds().isEmpty()||!e.getKnockouts().isEmpty()
+     ||(!e.isDraftPaused()&&activeCaptain(e)!=null))throw bad("Pause the unlocked draft before changing groups.");
+  var p=movablePlayer(e,req.playerId());
+  int target=req.target();
+  if(target<2||target>e.getTeamSize()||target==p.grade())throw bad("Choose a different group from G2 to G"+e.getTeamSize());
+  var q=req.swapId()==null||req.swapId().isBlank()?null:movablePlayer(e,req.swapId());
+  if(q!=null&&q.grade()!=target)throw bad("Select a swap player from the destination group.");
+  if(q==null&&e.getParticipants().stream().filter(x->!x.cancelled()&&p.grade().equals(x.grade())).count()<=e.getTeams().size())
+   throw bad("Choose a swap player to keep enough players in G"+p.grade());
+  var players=new ArrayList<>(e.getParticipants());
+  players.set(players.indexOf(p),regrade(p,target));
+  if(q!=null)players.set(players.indexOf(q),regrade(q,p.grade()));
+  e.setParticipants(players);
+ }
  @PostMapping("/{id}/draft") public TeamEvent draftControl(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody DraftCommand req){
   var e=event(id,pin);if(!e.isCaptainDraft()||e.isTeamsLocked()||!e.getRounds().isEmpty())throw bad("Draft unavailable");validateTeams(e);
   int g=req.grade();if(g<2||g>e.getTeamSize())throw bad("Invalid grade");

@@ -24,7 +24,20 @@ public class TeamEventController {
  private boolean allowed(String pin,Tournament t){return pin!=null && pin.matches("[0-9]{4}") && (superAdmin(pin)||teamAdmin(pin)||pin.equals(t.getAdminPin())) && !"D".equalsIgnoreCase(t.getRecordStatus());}
  private Tournament source(String id,String pin){if(id==null||id.isBlank()) throw bad("Select a registration source"); return tournaments.findById(id).filter(t->allowed(pin,t)).orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN,"Source access denied"));}
  private ResponseStatusException bad(String msg){return new ResponseStatusException(HttpStatus.BAD_REQUEST,msg);}
- private TeamEvent event(String id,String pin){TeamEvent e=events.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));source(e.getSourceTournamentId(),pin);return e;}
+ private boolean independent(TeamEvent e){return "".equals(e.getSourceTournamentId());}
+ private void requireRosterAdmin(String pin){
+  if(pin==null||!pin.matches("[0-9]{4}")||!(superAdmin(pin)||teamAdmin(pin)||
+     tournaments.findAll().stream().anyMatch(t->allowed(pin,t))))
+   throw new ResponseStatusException(HttpStatus.FORBIDDEN,"Use an authorized admin PIN.");
+ }
+ private boolean canManageRoster(TeamEvent e,String pin){
+  return e.getRosterOwnerHash()!=null && pin!=null && pin.matches("[0-9]{4}") &&
+    (superAdmin(pin)||teamAdmin(pin)||CaptainAccess.verify(pin,e.getRosterOwnerHash()));
+ }
+ private TeamEvent event(String id,String pin){TeamEvent e=events.findById(id).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));if(independent(e)){
+   if(!canManageRoster(e,pin))throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+  }else source(e.getSourceTournamentId(),pin);
+  return e;}
  private final CaptainAccessRepository captainAccess;
  private final org.springframework.data.mongodb.core.MongoTemplate mongo;
  public record ResetRequest(String captainId) {}
@@ -131,13 +144,20 @@ public class TeamEventController {
   e.setOverrideCaptain(null);e.getDraftHistory().add(new TeamEvent.DraftPick(g,t.id(),req.playerId(),java.time.Instant.now().toString()));persist(e);return captainView(e,updated,token);
  }
  @GetMapping("/sources") public List<Tournament> sources(@RequestHeader("X-Admin-Pin") String pin){return tournaments.findAll().stream().filter(t->allowed(pin,t)).filter(t->!teamAdmin(pin)||"OPEN".equalsIgnoreCase(t.getStatus())).toList();}
- @GetMapping public List<TeamEvent> list(@RequestHeader("X-Admin-Pin") String pin){Set<String> ids=new HashSet<>();tournaments.findAll().stream().filter(t->allowed(pin,t)).forEach(t->ids.add(t.getId()));return events.findAll().stream().filter(e->ids.contains(e.getSourceTournamentId())).toList();}
+ @GetMapping public List<TeamEvent> list(@RequestHeader("X-Admin-Pin") String pin){Set<String> ids=new HashSet<>();tournaments.findAll().stream().filter(t->allowed(pin,t)).forEach(t->ids.add(t.getId()));return events.findAll().stream().filter(e->independent(e)?canManageRoster(e,pin):ids.contains(e.getSourceTournamentId())).toList();}
  @GetMapping("/sources/{id}/participants") public List<TeamEvent.Participant> candidates(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin){source(id,pin);return registrations.findByTournamentIdAndRecordStatusNot(id,"D").stream().filter(r->"Singles".equalsIgnoreCase(r.getFormat())||r.getFormat()==null||r.getFormat().isBlank()).map(r->new TeamEvent.Participant(r.getId(),r.getId(),r.getPlayerName(),r.getPhone(),false)).toList();}
  public record DraftRow(int row,String name,String grade,String team,String priority,String rank,String phone){}
  public record DraftSheet(List<DraftRow> rows,List<TeamEvent.Participant> registrations){}
  @PostMapping("/sources/{id}/draft-sheet")
  public DraftSheet draftSheet(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestParam("file") MultipartFile file){
-  var eligible=candidates(id,pin);
+  return parseSheet(file,candidates(id,pin));
+ }
+ @PostMapping("/draft-sheet")
+ public DraftSheet independentSheet(@RequestHeader("X-Admin-Pin") String pin,@RequestParam("file") MultipartFile file){
+  requireRosterAdmin(pin);
+  return parseSheet(file,List.of());
+ }
+ private DraftSheet parseSheet(MultipartFile file,List<TeamEvent.Participant> eligible){
   if(file.isEmpty()||file.getSize()>1048576)throw bad("Use an Excel .xlsx file up to 1 MB.");
   try(var stream=file.getInputStream();var book=new XSSFWorkbook(stream)){
    var sheet=book.getSheetAt(0);
@@ -168,8 +188,16 @@ public class TeamEventController {
   }catch(ResponseStatusException ex){throw ex;}
   catch(Exception ex){throw bad("Cannot read this workbook. Use an unprotected .xlsx draft template.");}
  }
- @PostMapping public TeamEvent create(@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){if(teamAdmin(pin)&&!"OPEN".equalsIgnoreCase(source(e.getSourceTournamentId(),pin).getStatus()))throw bad("Select an open registration source");source(e.getSourceTournamentId(),pin);e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(null);e.setVersion(null);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);return events.save(e);}
- @PutMapping("/{id}") public TeamEvent update(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){TeamEvent old=event(id,pin);if(old.getDraftGrade()!=null)throw bad("Setup locked during draft");if(!Objects.equals(old.getSourceTournamentId(),e.getSourceTournamentId()))throw bad("Registration source cannot change after creation");if(!Objects.equals(old.getVersion(),e.getVersion()))throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");if(old.getRounds()!=null&&!old.getRounds().isEmpty())throw bad("Event setup locked after round generation");e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(id);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);try{return events.save(e);}catch(OptimisticLockingFailureException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");}}
+ @PostMapping public TeamEvent create(@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){
+  if(independent(e)){
+   requireRosterAdmin(pin);
+   e.setRosterOwnerHash(CaptainAccess.hash(pin));
+  }else{
+   var linked=source(e.getSourceTournamentId(),pin);
+   if(teamAdmin(pin)&&!"OPEN".equalsIgnoreCase(linked.getStatus()))throw bad("Select an open registration source");
+  }
+  e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(null);e.setVersion(null);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);return events.save(e);}
+ @PutMapping("/{id}") public TeamEvent update(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody TeamEvent e){TeamEvent old=event(id,pin);e.setRosterOwnerHash(old.getRosterOwnerHash());if(old.getDraftGrade()!=null)throw bad("Setup locked during draft");if(!Objects.equals(old.getSourceTournamentId(),e.getSourceTournamentId()))throw bad("Registration source cannot change after creation");if(!Objects.equals(old.getVersion(),e.getVersion()))throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");if(old.getRounds()!=null&&!old.getRounds().isEmpty())throw bad("Event setup locked after round generation");e.setRounds(new ArrayList<>());e.setKnockouts(new ArrayList<>());e.setSeeds(new ArrayList<>());e.setId(id);e.setTeamsLocked(false);e.setOverrideCaptain(null);e.setDraftGrade(null);e.setDraftPaused(false);e.setDraftHistory(new ArrayList<>());validate(e,pin);validateTeams(e);try{return events.save(e);}catch(OptimisticLockingFailureException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event before editing");}}
  @PostMapping("/{id}/rounds") public TeamEvent generate(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody Long version){
  TeamEvent e=event(id,pin);checkVersion(e,version);validateTeams(e);
  if(e.getRounds()==null)e.setRounds(new ArrayList<>());
@@ -311,7 +339,9 @@ public class TeamEventController {
  public record PhoneLookup(String phone) {}
  public record MobileLink(String token) {}
  private List<TeamEvent.Round> currentRounds(TeamEvent e){return e.getKnockouts()!=null&&!e.getKnockouts().isEmpty()?e.getKnockouts():e.getRounds();}
- private boolean sourceActive(TeamEvent e){return tournaments.findById(e.getSourceTournamentId()).filter(t->!"D".equalsIgnoreCase(t.getRecordStatus())&&!"COMPLETED".equalsIgnoreCase(t.getStatus())).isPresent();}
+ private boolean sourceActive(TeamEvent e){
+  if(independent(e))return e.getRosterOwnerHash()!=null;
+  return tournaments.findById(e.getSourceTournamentId()).filter(t->!"D".equalsIgnoreCase(t.getRecordStatus())&&!"COMPLETED".equalsIgnoreCase(t.getStatus())).isPresent();}
  @GetMapping("/active-scoring") public List<PublicEvent> activeScoring(){return events.findAll().stream().filter(this::sourceActive).filter(e->{var rs=currentRounds(e);return rs!=null&&!rs.isEmpty()&&rs.get(rs.size()-1).encounters().stream().flatMap(x->x.matches().stream()).anyMatch(m->m.scoreA()==null);}).map(e->new PublicEvent(e.getId(),e.getName())).toList();}
  private String phoneKey(String value){String n=value==null?"":value.replaceAll("[^0-9]","");return n.length()==11&&n.startsWith("1")?n.substring(1):n;}
  @PostMapping("/{id}/mobile-lookup") public MobileLink mobileLookup(@PathVariable String id,@RequestBody PhoneLookup req){String phone=phoneKey(req.phone());if(phone.length()<7)throw bad("Enter registered phone number");for(int attempt=0;attempt<5;attempt++){var e=events.findById(id).filter(this::sourceActive).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));var rs=currentRounds(e);if(rs==null||rs.isEmpty())throw bad("No active round");var ids=new HashSet<String>();for(var p:e.getParticipants())if(!p.cancelled()&&phone.equals(phoneKey(p.phone())))ids.add(p.id());var found=new ArrayList<Located>();boolean ko=e.getKnockouts()!=null&&!e.getKnockouts().isEmpty();var r=rs.get(rs.size()-1);for(var x:r.encounters())for(int i=0;i<x.matches().size();i++){var m=x.matches().get(i);if(m.scoreA()==null&&(m.a().stream().anyMatch(ids::contains)||m.b().stream().anyMatch(ids::contains)))found.add(new Located(r,x,i,ko));}if(found.size()!=1)throw bad(found.isEmpty()?"No unfinished scorecard for this phone":"Multiple matches share this phone; contact Admin for a direct link");var l=found.get(0);var m=l.match();if(m.accessToken()!=null)return new MobileLink(m.accessToken());String token=UUID.randomUUID().toString();l.encounter().matches().set(l.index(),new TeamEvent.Match(m.type(),m.a(),m.b(),m.venue(),m.wave(),m.scoreA(),m.scoreB(),m.boardScores(),token,m.revision()));try{events.save(e);return new MobileLink(token);}catch(OptimisticLockingFailureException ex){}}throw new ResponseStatusException(HttpStatus.CONFLICT,"Please retry lookup");}
@@ -325,7 +355,9 @@ public class TeamEventController {
  private TeamEvent persist(TeamEvent e){try{return events.save(e);}catch(OptimisticLockingFailureException ex){throw new ResponseStatusException(HttpStatus.CONFLICT,"Reload event");}}
  public record Score(Long version,int encounter,int match,int a,int b, Integer round, Boolean knockout) {}
  @PostMapping("/{id}/scores") public TeamEvent score(@PathVariable String id,@RequestHeader("X-Admin-Pin") String pin,@RequestBody Score s){TeamEvent e=event(id,pin);checkVersion(e,s.version());if(e.getRounds()==null||e.getRounds().isEmpty()||s.a()<0||s.b()<0||s.a()>25||s.b()>25||s.a()==s.b())throw bad("Enter valid unequal final scores (0–25)");boolean ko=Boolean.TRUE.equals(s.knockout());var list=ko?e.getKnockouts():e.getRounds();if(list==null||list.isEmpty()||(!ko&&e.getKnockouts()!=null&&!e.getKnockouts().isEmpty()))throw bad("Stage locked");var r=list.get(list.size()-1);if(s.round()!=null&&s.round()!=r.number())throw bad("Only latest round editable");if(s.encounter()<0||s.encounter()>=r.encounters().size())throw bad("Invalid encounter");var x=r.encounters().get(s.encounter());if(s.match()<0||s.match()>=x.matches().size())throw bad("Invalid match");var m=x.matches().get(s.match());x.matches().set(s.match(),new TeamEvent.Match(m.type(),m.a(),m.b(),m.venue(),m.wave(),s.a(),s.b(),null,m.accessToken(),m.revision()+1));return persist(e);}
- private void validate(TeamEvent e,String pin){if(e.getName()==null||e.getName().isBlank()||e.getName().length()>200||e.getDate()==null)throw bad("Name and date required");if(e.getTeamSize()<2||e.getTeamSize()>20||e.getSingles()<0||e.getDoubles()<0||e.getSingles()>20||e.getDoubles()>10||e.getSingles()+2*e.getDoubles()!=e.getTeamSize()||e.getSrrRounds()<1||e.getSrrRounds()>30||e.getKnockoutRounds()<1||e.getKnockoutRounds()>5||e.getBoards()<1||e.getBoards()>200||e.getDuration()<1||e.getDuration()>180||!Set.of("FLEXIBLE","STRICT","CUSTOM").contains(e.getRankingRule()==null?"":e.getRankingRule()))throw bad("Invalid event configuration");if(e.getParticipants()==null||e.getParticipants().size()>1000)throw bad("Invalid participant pool");Set<String> ids=new HashSet<>(),regIds=new HashSet<>();Set<String> valid=new HashSet<>();candidates(e.getSourceTournamentId(),pin).forEach(p->valid.add(p.registrationId()));for(var p:e.getParticipants()){if(p==null||p.id()==null||p.id().isBlank()||!ids.add(p.id())||p.name()==null||p.name().isBlank()||p.name().length()>200|| (p.registrationId()!=null&&(!valid.contains(p.registrationId())||!regIds.add(p.registrationId()))))throw bad("Invalid or duplicate participant");if(p.grade()!=null&&(p.grade()<1||p.grade()>e.getTeamSize())||p.historicalRank()!=null&&p.historicalRank()<1||p.description()!=null&&p.description().length()>1000||p.style()!=null&&!Set.of("","Offensive","Defensive","Balanced").contains(p.style())||p.preference()!=null&&!Set.of("","Singles","Doubles","Both").contains(p.preference()))throw bad("Invalid player profile");}}
+ private void validate(TeamEvent e,String pin){
+  if(independent(e)&&(e.getParticipants()==null||e.getParticipants().isEmpty()))throw bad("Apply the Excel roster or add participants before saving.");
+  if(e.getName()==null||e.getName().isBlank()||e.getName().length()>200||e.getDate()==null)throw bad("Name and date required");if(e.getTeamSize()<2||e.getTeamSize()>20||e.getSingles()<0||e.getDoubles()<0||e.getSingles()>20||e.getDoubles()>10||e.getSingles()+2*e.getDoubles()!=e.getTeamSize()||e.getSrrRounds()<1||e.getSrrRounds()>30||e.getKnockoutRounds()<1||e.getKnockoutRounds()>5||e.getBoards()<1||e.getBoards()>200||e.getDuration()<1||e.getDuration()>180||!Set.of("FLEXIBLE","STRICT","CUSTOM").contains(e.getRankingRule()==null?"":e.getRankingRule()))throw bad("Invalid event configuration");if(e.getParticipants()==null||e.getParticipants().size()>1000)throw bad("Invalid participant pool");Set<String> ids=new HashSet<>(),regIds=new HashSet<>();Set<String> valid=new HashSet<>();if(!independent(e))candidates(e.getSourceTournamentId(),pin).forEach(p->valid.add(p.registrationId()));for(var p:e.getParticipants()){if(p==null||p.id()==null||p.id().isBlank()||!ids.add(p.id())||p.name()==null||p.name().isBlank()||p.name().length()>200|| (p.registrationId()!=null&&(!valid.contains(p.registrationId())||!regIds.add(p.registrationId()))))throw bad("Invalid or duplicate participant");if(p.grade()!=null&&(p.grade()<1||p.grade()>e.getTeamSize())||p.historicalRank()!=null&&p.historicalRank()<1||p.description()!=null&&p.description().length()>1000||p.style()!=null&&!Set.of("","Offensive","Defensive","Balanced").contains(p.style())||p.preference()!=null&&!Set.of("","Singles","Doubles","Both").contains(p.preference()))throw bad("Invalid player profile");}}
  private void validateTeams(TeamEvent e){
  if(e.getTeams()==null)e.setTeams(new ArrayList<>());
  if(e.getTeams().size()>200)throw bad("Too many teams");

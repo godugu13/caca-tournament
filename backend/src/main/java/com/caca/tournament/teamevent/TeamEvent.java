@@ -11,6 +11,8 @@ public class TeamEvent {
  @Id private String id;
  @Version private Long version;
  private String sourceTournamentId;
+ @com.fasterxml.jackson.annotation.JsonIgnore
+ private String rosterOwnerHash;
  private String name;
  private LocalDate date;
  private int teamSize=5, srrRounds=5, knockoutRounds=3, singles=1, doubles=2, boards=12, duration=35;
